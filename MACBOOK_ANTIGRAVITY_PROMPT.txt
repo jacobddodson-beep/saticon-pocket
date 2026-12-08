@@ -1,0 +1,15 @@
+# Prompt for MacBook Antigravity Instance (Paste Directly!)
+
+You are picking up the **SaticonPocket** iOS project for my **iPhone 17 Pro Max** (direct USB-C Ethernet companion app for my Sony VRD-MC3 + Hitachi VK-C830 Saticon tube camera, already flashed with Phase 4 Native USB CDC-NCM Ethernet `10.77.0.1` -> `UDP:5000` MPEG-2 PS video + `UDP:12346` live silicon control).
+
+Everything is already written in this folder (`SaticonPocket/`), including:
+- Native Apple Metal 59.94p pipeline (`Sources/SaticonMetalShaders.metal` + `Sources/MetalSaticonEngine.swift`): 3D Broadcast Comb + Full Y/Cb/Cr Optical-Flow MCTF + Ikegami ITC-730A CCU (2D Chroma Deblock, 2-Band Cored Contour DTL, 3x3 Color Matrix) + Real Saticon High-Pass Tube Grain Transfer + Animated Broadcast Preamp Micro-Grain + 16-bit Color Grading + `.cube` 3D LUT loader.
+- CoreML A19 Pro Apple Neural Engine runner (`Sources/SPANCoreMLEngine.swift`) + ONNX weights (`Models/2xLiveActionV1_SPAN_490000.onnx`) + converter (`Scripts/convert_span_to_coreml.py`).
+- Live HEVC 45M / ProRes 422 Photos Recorder (`MasterRecorder.swift`), YouTube Live RTMP (`YouTubeLiveManager.swift`), YouTube Live Chat (`YouTubeChatPanel.swift`), and VRD-MC3 hardware silicon controller (`VRDHardwareController.swift`).
+
+Please do the following end-to-end on this MacBook:
+1. Run `Scripts/convert_span_to_coreml.py` (with Python 3.11 + `numpy onnx torch coremltools`) to generate `Sources/SPAN2xLiveAction.mlpackage` (FP16 `mlprogram` with zero-copy `CVPixelBuffer` ImageType I/O for the A19 Pro ANE).
+2. Ensure `xcodegen` is installed (`brew install xcodegen`), run `xcodegen generate` to produce `SaticonPocket.xcodeproj`.
+3. Build for iOS (`arm64`) — fix any minor Xcode / SPM (`kingslay/FFmpegKit` or `HaishinKit 1.9.10`) or Swift compiler errors if any appear.
+4. Help me sign with my Apple ID and deploy/run directly onto my connected **iPhone 17 Pro Max** (or export `SaticonPocket.ipa`)!
+5. After `SaticonPocket` is running cleanly on the iPhone, see `ROADMAP_MACBOOK_NEXT.md` for our planned follow-up enhancements (iRig Pre 2 audio + `4x5 Aero-Ektar 178mm f/2.5` 4K Apple Log mode).
