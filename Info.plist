@@ -35,10 +35,13 @@
     <dict/>
     <key>UISupportedInterfaceOrientations</key>
     <array>
+        <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
-        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
     </array>
+    <key>UIStatusBarStyle</key>
+    <string>UIStatusBarStyleLightContent</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Receives live 22 Mbps Saticon video (UDP:5000) and controls the Sony VRD-MC3 (10.77.0.1:12346) over USB-C Ethernet.</string>
     <key>NSMicrophoneUsageDescription</key>
