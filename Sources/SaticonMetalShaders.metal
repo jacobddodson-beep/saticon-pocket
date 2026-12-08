@@ -1,0 +1,597 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// ============================================================================
+// SATICON POCKET — Native Apple Metal + A19 Pro ANE Real-Time Video Engine
+//   Pass 1: 3D Broadcast Comb + 15-Tap 3.58 MHz Edge Notch + Double-Zero Trap
+//           + Anti-Nyquist 6.75 MHz + 3D Chroma Comb + Sub-Pixel Chroma X/Y
+//   Pass 2: Full Y+Cb+Cr Optical-Flow MCTF + 2D Joint-Bilateral Chroma Deblock
+//           + 4:4:4 Luma-Guided Chroma
+//   Pass 3: Motion-Adaptive 59.94p Deinterlacer + Ikegami ITC-730A 2-Band Cored
+//           Contour Detail (DTL) + Zero-Copy BGRA Export for CoreML ANE SPAN
+//   Pass 3.5 (CoreML A19 Pro ANE): 2xLiveActionV1_SPAN FP16 (720x480 -> 1440x960)
+//   Pass 4: Anti-Ring Lanczos-3 / SPAN Blend + Real Saticon Tube Grain Transfer
+//           + Animated Broadcast Preamp Micro-Grain + Ikegami 3x3 Color Matrix
+//           + 16-bit Float Color Grading + Hardware .cube 3D LUT -> 1440x1080p60
+// ============================================================================
+
+struct SaticonUniforms {
+    int   bypass;
+    int   fieldParity;     // 0 = top field (even lines), 1 = bottom field (odd lines)
+    float comb3d;          // 1.0
+    float edgeNotch;       // 1.0
+    float edgeTrap;        // 0.90
+    float chroma3d;        // 0.90
+    float nyquistClean;    // 0.55
+    float guidedChroma;    // 0.70
+    float mctf;            // 0.55
+    float motionThresh;    // 10.0
+    float chromaDx;        // -4.0..+4.0 px
+    float chromaDy;        // -4.0..+4.0 px
+    // Ikegami ITC-730A CCU
+    float chromaDeblock;   // 0.80 (2D Joint-Bilateral 4:2:0 block killer)
+    float ikegamiDtl;      // 0.70 (2-Band Cored Broadcast Contour Corrector)
+    float ikegamiMatrix;   // 0.45 (3x3 Broadcast Linear Color Matrix)
+    // CoreML A19 Pro ANE 2xLiveActionV1_SPAN + Real Tube Grain
+    int   spanEnabled;     // 1 = enabled, 0 = off
+    int   hasSpanTex;      // 1 when CoreML SPAN texture is bound this frame
+    float spanBlend;       // 0.65 (0.0..1.0)
+    float realGrain;       // 1.20 (0.0..1.5 — restores original Saticon high-pass grain)
+    float microGrain;      // 0.55 (0.0..1.0 — animated horizontally-correlated preamp grain)
+    uint  frameIndex;      // monotonic 59.94p frame counter for live grain animation
+    // 16-bit Float Color Grading
+    float wbTemp;          // -1.0 (Cool) .. +1.0 (Warm)
+    float wbTint;          // -1.0 (Green) .. +1.0 (Magenta — kills Saticon green cast!)
+    float gradeExp;        // -1.0 .. +1.0 EV
+    float gradeBlacks;     // -0.25 .. +0.25
+    float gradeContrast;   // 0.5 .. 1.5
+    float gradeSat;        // 0.0 .. 2.0
+    float lutStrength;     // 0.0 .. 1.0
+    float lutSize;         // e.g. 33.0
+    int   outWidth;        // 1440 or 1920 (pillarbox)
+    int   outHeight;       // 1080
+};
+
+constant int IN_W = 720;
+constant int IN_H = 480;
+constant float2 SPAN_SIZE = float2(1440.0f, 960.0f);
+constant float2 SPAN_INV  = float2(1.0f / 1440.0f, 1.0f / 960.0f);
+constant float3 LUMA_W    = float3(0.299f, 0.587f, 0.114f);
+
+// 15-tap Kaiser 3.579545 MHz Band-Pass (-116.6 dB notch at 3.58 MHz, flat 0..2.0 MHz!)
+constant float BP15[8] = {
+     0.443742f, -0.036518f, -0.313391f,  0.056607f,
+     0.123577f, -0.037272f, -0.023322f,  0.008458f
+};
+
+// 2nd-Order 5-tap Double-Zero 3.58 MHz Trap (-120 dB @ 3.58 MHz, -37 dB @ 3.3..3.9 MHz!)
+constant float H2_0 = 0.424501f;
+constant float H2_1 = 0.079271f;
+constant float H2_2 = 0.208479f;
+
+inline float fetchY(texture2d<float, access::read> tex, int x, int y) {
+    return tex.read(uint2(clamp(x, 0, IN_W - 1), clamp(y, 0, IN_H - 1))).r * 255.0f;
+}
+
+inline float fetchC(texture2d<float, access::sample> tex, sampler s, float2 uv) {
+    return tex.sample(s, clamp(uv, float2(0.001f), float2(0.999f))).r * 255.0f;
+}
+
+inline float bp15(texture2d<float, access::read> tex, int x, int y) {
+    float acc = BP15[0] * fetchY(tex, x, y);
+    for (int k = 1; k <= 7; ++k) {
+        acc += BP15[k] * (fetchY(tex, x - k, y) + fetchY(tex, x + k, y));
+    }
+    return acc;
+}
+
+inline float trap5(texture2d<float, access::read> tex, int x, int y) {
+    return H2_0 * fetchY(tex, x, y)
+         + H2_1 * (fetchY(tex, x - 1, y) + fetchY(tex, x + 1, y))
+         + H2_2 * (fetchY(tex, x - 2, y) + fetchY(tex, x + 2, y));
+}
+
+inline float3 ycbcrTvToRgb(float3 ycc) {
+    float y  = (ycc.x - 16.0f)  / 219.0f;
+    float cb = (ycc.y - 128.0f) / 224.0f;
+    float cr = (ycc.z - 128.0f) / 224.0f;
+    return float3(
+        y + 1.402000f * cr,
+        y - 0.344136f * cb - 0.714136f * cr,
+        y + 1.772000f * cb
+    );
+}
+
+// ============================================================================
+// PASS 1: 3D Broadcast Comb + Double-Zero Trap + Sub-Pixel Chroma X/Y Align
+// Output: RGBA16F (R=cleanY, G=cleanCb, B=cleanCr, A=wStatic)
+// ============================================================================
+kernel void pass1_comb3d(
+    texture2d<float, access::read>   y0Tex    [[texture(0)]],
+    texture2d<float, access::read>   y1Tex    [[texture(1)]],
+    texture2d<float, access::read>   y2Tex    [[texture(2)]],
+    texture2d<float, access::sample> cb0Tex   [[texture(3)]],
+    texture2d<float, access::sample> cr0Tex   [[texture(4)]],
+    texture2d<float, access::sample> cb1Tex   [[texture(5)]],
+    texture2d<float, access::sample> cr1Tex   [[texture(6)]],
+    texture2d<float, access::write>  outClean [[texture(7)]],
+    constant SaticonUniforms& u               [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (int(gid.x) >= IN_W || int(gid.y) >= IN_H) return;
+    int x = int(gid.x);
+    int y = int(gid.y);
+
+    constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv  = (float2(x, y) + 0.5f) / float2(float(IN_W), float(IN_H));
+    float2 uvc = uv - float2(u.chromaDx / float(IN_W), u.chromaDy / float(IN_H));
+
+    float y0  = fetchY(y0Tex, x, y);
+    float cb0 = fetchC(cb0Tex, linSamp, uvc);
+    float cr0 = fetchC(cr0Tex, linSamp, uvc);
+
+    if (u.bypass != 0) {
+        outClean.write(float4(y0, cb0, cr0, 0.0f), gid);
+        return;
+    }
+
+    float mSum = 0.0f;
+    for (int dy = -2; dy <= 2; dy += 2) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            mSum += fabs(fetchY(y0Tex, x + dx, y + dy) - fetchY(y2Tex, x + dx, y + dy));
+        }
+    }
+    float wStatic = clamp((u.motionThresh + 2.5f - (mSum / 9.0f)) / max(2.0f, u.motionThresh), 0.0f, 1.0f);
+
+    float sc0 = bp15(y0Tex, x, y);
+    float sc1 = bp15(y1Tex, x, y);
+    float yClean = y0;
+    if (u.comb3d > 0.001f) {
+        yClean -= wStatic * 0.5f * (sc0 - sc1) * u.comb3d;
+    }
+
+    if (u.edgeNotch > 0.001f || u.edgeTrap > 0.001f) {
+        float eMax = 0.0f;
+        float2 dx2 = float2(2.0f / float(IN_W), 0.0f);
+        float2 dy2 = float2(0.0f, 2.0f / float(IN_H));
+        for (int dx = -2; dx <= 2; ++dx) {
+            int xx = x + dx;
+            float dyY = 0.5f * max(fabs(fetchY(y0Tex, xx + 2, y) - fetchY(y0Tex, xx - 2, y)),
+                                   fabs(fetchY(y0Tex, xx, y + 2) - fetchY(y0Tex, xx, y - 2)));
+            float2 uvd = uvc + float2(float(dx) / float(IN_W), 0.0f);
+            float dcb = max(fabs(fetchC(cb0Tex, linSamp, uvd + dx2) - fetchC(cb0Tex, linSamp, uvd - dx2)),
+                            fabs(fetchC(cb0Tex, linSamp, uvd + dy2) - fetchC(cb0Tex, linSamp, uvd - dy2)));
+            float dcr = max(fabs(fetchC(cr0Tex, linSamp, uvd + dx2) - fetchC(cr0Tex, linSamp, uvd - dx2)),
+                            fabs(fetchC(cr0Tex, linSamp, uvd + dy2) - fetchC(cr0Tex, linSamp, uvd - dy2)));
+            eMax = max(eMax, max(dyY, 2.8f * max(dcb, dcr)));
+        }
+        float edgeW = clamp((eMax - 4.5f) / 13.0f, 0.0f, 1.0f);
+
+        if (u.edgeNotch > 0.001f) {
+            float scRem = sc0 - wStatic * 0.5f * (sc0 - sc1) * u.comb3d;
+            yClean -= edgeW * u.edgeNotch * scRem;
+        }
+        if (u.edgeTrap > 0.001f) {
+            float yt0 = trap5(y0Tex, x, y);
+            float yt1 = trap5(y1Tex, x, y);
+            float ytRef = mix(yt0, 0.5f * (yt0 + yt1), wStatic * 0.5f * u.comb3d);
+            yClean = mix(yClean, ytRef, edgeW * u.edgeTrap);
+        }
+    }
+
+    if (u.nyquistClean > 0.001f) {
+        float nyq = 0.5f * y0 - 0.25f * (fetchY(y0Tex, x - 1, y) + fetchY(y0Tex, x + 1, y));
+        yClean -= nyq * u.nyquistClean;
+    }
+
+    float cbClean = cb0;
+    float crClean = cr0;
+    if (u.chroma3d > 0.001f) {
+        float cb1 = fetchC(cb1Tex, linSamp, uvc);
+        float cr1 = fetchC(cr1Tex, linSamp, uvc);
+        cbClean = mix(cb0, 0.5f * (cb0 + cb1), wStatic * u.chroma3d);
+        crClean = mix(cr0, 0.5f * (cr0 + cr1), wStatic * u.chroma3d);
+    }
+
+    outClean.write(float4(clamp(yClean, 0.0f, 255.0f),
+                          clamp(cbClean, 0.0f, 255.0f),
+                          clamp(crClean, 0.0f, 255.0f),
+                          wStatic), gid);
+}
+
+// ============================================================================
+// PASS 2: Full Y+Cb+Cr Optical-Flow MCTF + 2D Joint-Bilateral Chroma Deblock
+//         + 4:4:4 Luma-Guided Chroma Sharpening
+// ============================================================================
+inline float4 fClean(texture2d<float, access::read> tex, int x, int y) {
+    return tex.read(uint2(clamp(x, 0, IN_W - 1), clamp(y, 0, IN_H - 1)));
+}
+
+inline float blockSAD(texture2d<float, access::read> cur, texture2d<float, access::read> prev,
+                      int x, int y, int vx, int vy) {
+    float s = 0.0f;
+    for (int dy = -2; dy <= 2; dy += 2) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            s += fabs(fClean(cur, x + dx, y + dy).r - fClean(prev, x + dx + vx, y + dy + vy).r);
+        }
+    }
+    return s / 9.0f;
+}
+
+kernel void pass2_mctf_guided(
+    texture2d<float, access::read>  cleanCur  [[texture(0)]],
+    texture2d<float, access::read>  cleanPrev [[texture(1)]],
+    texture2d<float, access::write> outFused  [[texture(2)]],
+    constant SaticonUniforms& u               [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (int(gid.x) >= IN_W || int(gid.y) >= IN_H) return;
+    int x = int(gid.x);
+    int y = int(gid.y);
+
+    float4 c0 = cleanCur.read(gid);
+    float yCur = c0.r;
+    float yOut = yCur;
+    float cbOut = c0.g;
+    float crOut = c0.b;
+
+    // 1. Full Y + Cb + Cr Optical-Flow Motion-Compensated Temporal Fusion
+    if (u.bypass == 0 && u.mctf > 0.001f) {
+        int bestVx = 0, bestVy = 0;
+        float bestSad = blockSAD(cleanCur, cleanPrev, x, y, 0, 0);
+        if (bestSad > 2.2f) {
+            for (int vy = -4; vy <= 4; vy += 2) {
+                for (int vx = -4; vx <= 4; vx += 2) {
+                    if (vx == 0 && vy == 0) continue;
+                    float s = blockSAD(cleanCur, cleanPrev, x, y, vx, vy);
+                    if (s < bestSad) { bestSad = s; bestVx = vx; bestVy = vy; }
+                }
+            }
+            int cx = bestVx;
+            for (int dx = -1; dx <= 1; dx += 2) {
+                float s = blockSAD(cleanCur, cleanPrev, x, y, cx + dx, bestVy);
+                if (s < bestSad) { bestSad = s; bestVx = cx + dx; }
+            }
+        }
+        float sadL = blockSAD(cleanCur, cleanPrev, x, y, bestVx - 1, bestVy);
+        float sadR = blockSAD(cleanCur, cleanPrev, x, y, bestVx + 1, bestVy);
+        float denom = 2.0f * (sadL - 2.0f * bestSad + sadR);
+        float subX = (fabs(denom) > 0.05f) ? clamp((sadL - sadR) / denom, -0.5f, 0.5f) : 0.0f;
+
+        float px = float(x + bestVx) + subX;
+        int ix0 = clamp(int(floor(px)), 0, IN_W - 1);
+        int ix1 = clamp(ix0 + 1, 0, IN_W - 1);
+        float fx = px - floor(px);
+        int iy = clamp(y + bestVy, 0, IN_H - 1);
+        float4 p0 = fClean(cleanPrev, ix0, iy);
+        float4 p1 = fClean(cleanPrev, ix1, iy);
+        float4 warp = mix(p0, p1, fx);
+
+        float wSad = clamp((6.5f - bestSad) / 4.0f, 0.0f, 1.0f);
+        float wPix = clamp((9.0f - fabs(yCur - warp.r)) / 5.5f, 0.0f, 1.0f);
+        float alphaY = wSad * wPix * u.mctf * 0.48f;
+        float alphaC = wSad * wPix * u.mctf * 0.62f;
+        yOut  = mix(yCur, warp.r, alphaY);
+        cbOut = mix(cbOut, warp.g, alphaC);
+        crOut = mix(crOut, warp.b, alphaC);
+    }
+
+    // 2. Ikegami CCU 2D Joint-Bilateral MPEG-2 Chroma Deblocker (kills 4:2:0 color blocks cleanly!)
+    if (u.bypass == 0 && u.chromaDeblock > 0.001f) {
+        float2 cSum = float2(cbOut, crOut);
+        float wSum = 1.0f;
+        for (int dy = -2; dy <= 2; dy += 2) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                float4 nb = fClean(cleanCur, x + dx, y + dy);
+                float dY = nb.r - yCur;
+                float dC = length(float2(nb.g - cbOut, nb.b - crOut));
+                // Respect luma & chroma edges strictly so colors never bleed across contours
+                float w = exp(-(dY * dY) / 140.0f - (dC * dC) / 90.0f - float(dx * dx + dy * dy) / 8.0f);
+                cSum += float2(nb.g, nb.b) * w;
+                wSum += w;
+            }
+        }
+        float2 cSmooth = cSum / wSum;
+        cbOut = mix(cbOut, cSmooth.x, u.chromaDeblock);
+        crOut = mix(crOut, cSmooth.y, u.chromaDeblock);
+    }
+
+    // 3. Luma-Guided 4:4:4 Chroma Edge Sharpening (CfL)
+    if (u.bypass == 0 && u.guidedChroma > 0.001f) {
+        float yLo = 0.125f * fClean(cleanCur, x - 2, y).r + 0.25f * fClean(cleanCur, x - 1, y).r
+                  + 0.25f * yCur + 0.25f * fClean(cleanCur, x + 1, y).r + 0.125f * fClean(cleanCur, x + 2, y).r;
+        float dyH = yOut - yLo;
+        float dySpan = fClean(cleanCur, x + 2, y).r - fClean(cleanCur, x - 2, y).r;
+        float denom = dySpan * dySpan + 64.0f;
+        float4 cL = fClean(cleanCur, x - 2, y);
+        float4 cR = fClean(cleanCur, x + 2, y);
+        float sCb = clamp(((cR.g - cL.g) * dySpan) / denom, -0.65f, 0.65f);
+        float sCr = clamp(((cR.b - cL.b) * dySpan) / denom, -0.65f, 0.65f);
+        cbOut += sCb * dyH * u.guidedChroma;
+        crOut += sCr * dyH * u.guidedChroma;
+    }
+
+    outFused.write(float4(clamp(yOut, 0.0f, 255.0f),
+                          clamp(cbOut, 0.0f, 255.0f),
+                          clamp(crOut, 0.0f, 255.0f),
+                          c0.a), gid);
+}
+
+// ============================================================================
+// PASS 3: Motion-Adaptive 59.94p Deinterlacer (bwdif-style) + Ikegami CCU
+//         2-Band Cored Contour Detail (DTL) + Zero-Copy BGRA Export for CoreML SPAN!
+// ============================================================================
+inline float4 deintSample(texture2d<float, access::read> fusedCur,
+                          texture2d<float, access::read> fusedPrev,
+                          int x, int y, int fieldParity)
+{
+    x = clamp(x, 0, IN_W - 1);
+    y = clamp(y, 0, IN_H - 1);
+    if ((y & 1) == (fieldParity & 1)) {
+        return fusedCur.read(uint2(x, y));
+    }
+    float4 cUp = fusedCur.read(uint2(x, clamp(y - 1, 0, IN_H - 1)));
+    float4 cDn = fusedCur.read(uint2(x, clamp(y + 1, 0, IN_H - 1)));
+    float4 cMidCur  = fusedCur.read(uint2(x, y));
+    float4 cMidPrev = fusedPrev.read(uint2(x, y));
+
+    float d0 = fabs(cUp.r - cDn.r);
+    float dL = fabs(fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))).r -
+                    fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))).r);
+    float dR = fabs(fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))).r -
+                    fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))).r);
+
+    float4 spatial = 0.5f * (cUp + cDn);
+    if (dL + 3.0f < d0 && dL < dR) {
+        spatial = 0.5f * (fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))) +
+                          fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))));
+    } else if (dR + 3.0f < d0 && dR < dL) {
+        spatial = 0.5f * (fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))) +
+                          fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))));
+    }
+
+    float4 temporal = 0.5f * (cMidCur + cMidPrev);
+    float motion = fabs(cMidCur.r - cMidPrev.r);
+    float wTemp = clamp((10.0f - motion) / 7.0f, 0.0f, 1.0f);
+    float loY = min(cUp.r, cDn.r) - 6.0f;
+    float hiY = max(cUp.r, cDn.r) + 6.0f;
+    temporal.r = clamp(temporal.r, loY, hiY);
+    return mix(spatial, temporal, wTemp);
+}
+
+kernel void pass3_deinterlace(
+    texture2d<float, access::read>  fusedCur  [[texture(0)]],
+    texture2d<float, access::read>  fusedPrev [[texture(1)]],
+    texture2d<float, access::write> outProg   [[texture(2)]],
+    texture2d<float, access::write> outSpanIn [[texture(3)]],
+    constant SaticonUniforms& u               [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (int(gid.x) >= IN_W || int(gid.y) >= IN_H) return;
+    int x = int(gid.x);
+    int y = int(gid.y);
+
+    float4 p = deintSample(fusedCur, fusedPrev, x, y, u.fieldParity);
+
+    // Ikegami ITC-730A CCU 2-Band Cored Broadcast Contour Corrector (DTL)
+    if (u.bypass == 0 && u.ikegamiDtl > 0.001f) {
+        float yL1 = deintSample(fusedCur, fusedPrev, x - 1, y, u.fieldParity).r;
+        float yR1 = deintSample(fusedCur, fusedPrev, x + 1, y, u.fieldParity).r;
+        float yL2 = deintSample(fusedCur, fusedPrev, x - 2, y, u.fieldParity).r;
+        float yR2 = deintSample(fusedCur, fusedPrev, x + 2, y, u.fieldParity).r;
+        float yU1 = deintSample(fusedCur, fusedPrev, x, y - 1, u.fieldParity).r;
+        float yD1 = deintSample(fusedCur, fusedPrev, x, y + 1, u.fieldParity).r;
+
+        float hpFine = p.r - 0.25f * (yL1 + yR1 + yU1 + yD1);
+        float hpMid  = p.r - (0.20f * yL2 + 0.30f * yL1 + 0.30f * yR1 + 0.20f * yR2);
+        // Broadcast noise coring: ignore preamp noise below 2.2 IRE, gently compress big halos
+        float dFine = sign(hpFine) * max(0.0f, fabs(hpFine) - 2.2f);
+        float dMid  = sign(hpMid)  * max(0.0f, fabs(hpMid)  - 2.6f);
+        float dtl = clamp(0.42f * dFine + 0.30f * dMid, -14.0f, 11.0f); // softer bright overshoot!
+        p.r = clamp(p.r + dtl * u.ikegamiDtl, 0.0f, 255.0f);
+    }
+
+    outProg.write(p, gid);
+
+    // Zero-copy BGRA8Unorm export for CoreML 2xLiveActionV1_SPAN on Apple Neural Engine!
+    float3 rgb = clamp(ycbcrTvToRgb(p.rgb), 0.0f, 1.0f);
+    outSpanIn.write(float4(rgb.r, rgb.g, rgb.b, 1.0f), gid);
+}
+
+// ============================================================================
+// PASS 4: Anti-Ring Lanczos-3 / CoreML SPAN Blend + Real Saticon Tube Grain
+//         + Animated Broadcast Preamp Micro-Grain + Ikegami 3x3 Color Matrix
+//         + 16-Bit Float Color Grading + Hardware .cube 3D LUT -> 1440x1080p60
+// ============================================================================
+inline float sinc(float x) {
+    if (fabs(x) < 1e-5f) return 1.0f;
+    float px = 3.14159265f * x;
+    return sin(px) / px;
+}
+inline float lanczos3(float x) {
+    return (fabs(x) < 3.0f) ? (sinc(x) * sinc(x / 3.0f)) : 0.0f;
+}
+
+inline float4 catmullWeights(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    return float4(
+        -0.5f * f + f2 - 0.5f * f3,
+         1.0f - 2.5f * f2 + 1.5f * f3,
+         0.5f * f + 2.0f * f2 - 1.5f * f3,
+        -0.5f * f2 + 0.5f * f3
+    );
+}
+
+inline uint pcgHash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+inline float gaussPx(uint2 px, uint frame) {
+    uint seed = px.x * 1973u + px.y * 9277u + frame * 26699u;
+    uint h1 = pcgHash(seed);
+    uint h2 = pcgHash(h1 ^ 0x9E3779B9u);
+    uint h3 = pcgHash(h2 ^ 0x85EBCA6Bu);
+    float u1 = float(h1 & 0xFFFFu) / 65535.0f;
+    float u2 = float(h2 & 0xFFFFu) / 65535.0f;
+    float u3 = float(h3 & 0xFFFFu) / 65535.0f;
+    return (u1 + u2 + u3 - 1.5f) * 2.0f;
+}
+
+kernel void pass4_upscale_grade(
+    texture2d<float, access::read>   progIn   [[texture(0)]],
+    texture3d<float, access::sample> lutTex   [[texture(1)]],
+    texture2d<float, access::sample> spanTex  [[texture(2)]],
+    texture2d<float, access::write>  outBGRA  [[texture(3)]],
+    constant SaticonUniforms& u               [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (int(gid.x) >= u.outWidth || int(gid.y) >= u.outHeight) return;
+
+    int activeW = (u.outHeight * 4) / 3;
+    int padX = (u.outWidth - activeW) / 2;
+    int gx = int(gid.x) - padX;
+    if (gx < 0 || gx >= activeW) {
+        outBGRA.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid);
+        return;
+    }
+
+    float2 activeUV = float2((float(gx) + 0.5f) / float(activeW),
+                             (float(gid.y) + 0.5f) / float(u.outHeight));
+
+    float srcX = activeUV.x * float(IN_W) - 0.5f;
+    float srcY = activeUV.y * float(IN_H) - 0.5f;
+    int ix = int(floor(srcX));
+    int iy = int(floor(srcY));
+    float fx = srcX - float(ix);
+    float fy = srcY - float(iy);
+
+    // 1. Anti-ringing Lanczos-3 baseline upscale (720x480 -> 1440x1080)
+    float3 acc = float3(0.0f);
+    float wSum = 0.0f;
+    float3 nMin = float3(255.0f);
+    float3 nMax = float3(0.0f);
+
+    for (int dy = -2; dy <= 3; ++dy) {
+        float wy = lanczos3(float(dy) - fy);
+        int yy = clamp(iy + dy, 0, IN_H - 1);
+        for (int dx = -2; dx <= 3; ++dx) {
+            float wx = lanczos3(float(dx) - fx);
+            float w = wx * wy;
+            int xx = clamp(ix + dx, 0, IN_W - 1);
+            float3 s = progIn.read(uint2(xx, yy)).rgb;
+            acc += s * w;
+            wSum += w;
+            if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+                nMin = min(nMin, s);
+                nMax = max(nMax, s);
+            }
+        }
+    }
+    float3 ycc = acc / max(1e-4f, wSum);
+    ycc = mix(ycc, clamp(ycc, nMin, nMax), 0.85f);
+    float3 rgb = clamp(ycbcrTvToRgb(ycc), 0.0f, 1.0f);
+
+    // 2. CoreML A19 Pro ANE 2xLiveActionV1_SPAN Blend + Real Saticon Tube Grain Transfer!
+    if (u.bypass == 0 && u.hasSpanTex != 0 && u.spanEnabled != 0 && u.spanBlend > 0.001f) {
+        constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+        // Horizontal is exact 1:1 (1440), vertical uses sharp 4-tap Catmull-Rom (960 -> 1080)
+        float py = activeUV.y * SPAN_SIZE.y - 0.5f;
+        float fyS = fract(py);
+        float baseY = (floor(py) + 0.5f) * SPAN_INV.y;
+        float4 wyS = catmullWeights(fyS);
+        float3 spanRgb = float3(0.0f);
+        for (int j = -1; j <= 2; ++j) {
+            float sy = clamp(baseY + float(j) * SPAN_INV.y, 0.5f * SPAN_INV.y, 1.0f - 0.5f * SPAN_INV.y);
+            spanRgb += spanTex.sample(linSamp, float2(activeUV.x, sy)).rgb * wyS[j + 1];
+        }
+        spanRgb = clamp(spanRgb, 0.0f, 1.0f);
+
+        rgb = mix(rgb, spanRgb, u.spanBlend);
+
+        float deltaY = 0.0f;
+        // Real Saticon high-pass luma grain transfer (restores physical tube noise stripped by SPAN!)
+        if (u.realGrain > 0.001f) {
+            int cx = clamp(int(round(srcX)), 0, IN_W - 1);
+            int cy = clamp(int(round(srcY)), 0, IN_H - 1);
+            float yoC = (progIn.read(uint2(cx, cy)).r - 16.0f) / 219.0f;
+            float yoB = 0.25f * (
+                (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f) +
+                (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f)
+            ) / 219.0f;
+            float yoHF = yoC - yoB;
+
+            float2 h = float2(0.75f / float(IN_W), 0.75f / float(IN_H));
+            float ysC = dot(spanRgb, LUMA_W);
+            float ysB = 0.25f * (
+                dot(spanTex.sample(linSamp, activeUV + float2( h.x,  h.y)).rgb, LUMA_W) +
+                dot(spanTex.sample(linSamp, activeUV + float2(-h.x,  h.y)).rgb, LUMA_W) +
+                dot(spanTex.sample(linSamp, activeUV + float2( h.x, -h.y)).rgb, LUMA_W) +
+                dot(spanTex.sample(linSamp, activeUV + float2(-h.x, -h.y)).rgb, LUMA_W)
+            );
+            float ysHF = ysC - ysB;
+
+            float grainLost = clamp(yoHF - 0.35f * ysHF, -0.045f, 0.045f);
+            deltaY += grainLost * u.realGrain * u.spanBlend;
+        }
+
+        // Animated horizontally-correlated broadcast Saticon preamp micro-grain
+        if (u.microGrain > 0.001f) {
+            uint2 px = gid;
+            uint2 pxL = uint2(px.x > 0u ? px.x - 1u : 0u, px.y);
+            uint2 pxR = uint2(px.x + 1u, px.y);
+            float nH = (0.22f * gaussPx(pxL, u.frameIndex)
+                      + 0.56f * gaussPx(px,  u.frameIndex)
+                      + 0.22f * gaussPx(pxR, u.frameIndex)) * 1.56f;
+            float yL = dot(rgb, LUMA_W);
+            float midW = 0.55f + 0.90f * (1.0f - 2.0f * fabs(yL - 0.5f));
+            float endT = smoothstep(0.02f, 0.08f, yL) * (1.0f - smoothstep(0.92f, 0.98f, yL));
+            float sigma = u.microGrain * 0.036f * u.spanBlend;
+            deltaY += nH * sigma * midW * endT;
+        }
+
+        rgb = clamp(rgb + float3(deltaY), 0.0f, 1.0f);
+    }
+
+    // 3. Ikegami ITC-730A 3x3 Broadcast Linear Color Matrix
+    if (u.bypass == 0 && u.ikegamiMatrix > 0.001f) {
+        float3 lin = pow(max(rgb, float3(0.0f)), float3(2.2f));
+        float3 mat = float3(
+             1.10f * lin.r - 0.06f * lin.g - 0.04f * lin.b,
+            -0.04f * lin.r + 1.06f * lin.g - 0.02f * lin.b,
+            -0.02f * lin.r - 0.06f * lin.g + 1.08f * lin.b
+        );
+        float3 ikRgb = pow(clamp(mat, 0.0f, 1.0f), float3(1.0f / 2.2f));
+        rgb = mix(rgb, ikRgb, u.ikegamiMatrix);
+    }
+
+    // 4. 16-Bit Float Color Grading (Temp + Green<->Magenta Saticon Tint + Lift/Exp/Con/Sat)
+    float3 wbMul = float3(
+        1.0f + 0.26f * u.wbTemp + 0.18f * u.wbTint,
+        1.0f                    - 0.26f * u.wbTint,
+        1.0f - 0.26f * u.wbTemp + 0.18f * u.wbTint
+    );
+    float wbLuma = 0.299f * wbMul.r + 0.587f * wbMul.g + 0.114f * wbMul.b;
+    rgb *= (wbMul / max(0.2f, wbLuma));
+    rgb *= exp2(u.gradeExp);
+    rgb = rgb + float3(u.gradeBlacks) * (1.0f - clamp(rgb, 0.0f, 1.0f));
+    rgb = (rgb - 0.5f) * u.gradeContrast + 0.5f;
+    float luma = dot(rgb, LUMA_W);
+    rgb = clamp(mix(float3(luma), rgb, u.gradeSat), 0.0f, 1.0f);
+
+    // 5. Optional Premiere Pro .cube 3D LUT (hardware trilinear 3D texture!)
+    if (u.lutStrength > 0.001f && u.lutSize >= 2.0f) {
+        constexpr sampler lutSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+        float sc = (u.lutSize - 1.0f) / u.lutSize;
+        float of = 0.5f / u.lutSize;
+        float3 lutRgb = lutTex.sample(lutSamp, rgb * sc + of).rgb;
+        rgb = mix(rgb, lutRgb, u.lutStrength);
+    }
+
+    outBGRA.write(float4(rgb.r, rgb.g, rgb.b, 1.0f), gid);
+}

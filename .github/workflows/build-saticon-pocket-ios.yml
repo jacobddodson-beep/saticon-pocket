@@ -1,0 +1,57 @@
+name: Build SaticonPocket iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 for CoreML FP16 Conversion
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Convert 2xLiveActionV1_SPAN ONNX -> Apple Neural Engine FP16 CoreML (.mlpackage)
+        run: |
+          python3 -m pip install -q --upgrade pip
+          python3 -m pip install -q numpy onnx torch coremltools
+          python3 Scripts/convert_span_to_coreml.py
+          ls -la Sources/SPAN2xLiveAction.mlpackage
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Release App for iPhone (arm64)
+        run: |
+          xcodebuild \
+            -project SaticonPocket.xcodeproj \
+            -scheme SaticonPocket \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Unsigned SaticonPocket.ipa (for Sideloadly / AltStore)
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/SaticonPocket.app Payload/
+          ls -la Payload/SaticonPocket.app/SPAN2xLiveAction.mlmodelc || true
+          zip -r SaticonPocket.ipa Payload
+
+      - name: Upload SaticonPocket.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaticonPocket-iOS-IPA
+          path: SaticonPocket.ipa

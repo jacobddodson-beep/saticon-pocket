@@ -1,0 +1,8 @@
+build/
+Payload/
+*.ipa
+*.xcodeproj/
+Sources/SPAN2xLiveAction.mlpackage/
+__pycache__/
+*.pyc
+.DS_Store
