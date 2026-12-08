@@ -10,8 +10,7 @@ packages:
     url: https://github.com/HaishinKit/HaishinKit.swift.git
     exactVersion: 1.9.9
   FFmpegKit:
-    url: https://github.com/kingslay/FFmpegKit.git
-    branch: main
+    path: Vendor/FFmpegKit
 
 targets:
   SaticonPocket:

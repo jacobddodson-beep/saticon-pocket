@@ -24,6 +24,11 @@ jobs:
           python3 Scripts/convert_span_to_coreml.py
           ls -la Sources/SPAN2xLiveAction.mlpackage
 
+      - name: Fetch FFmpegKit & Resolve libsrt Target Name Collision with HaishinKit
+        run: |
+          git clone --depth 1 https://github.com/kingslay/FFmpegKit.git Vendor/FFmpegKit
+          sed -i '' 's/"libsrt"/"ffmpeg_libsrt"/g' Vendor/FFmpegKit/Package.swift
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

@@ -1,5 +1,6 @@
 build/
 Payload/
+Vendor/
 *.ipa
 *.xcodeproj/
 Sources/SPAN2xLiveAction.mlpackage/
