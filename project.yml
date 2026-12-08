@@ -8,7 +8,7 @@ options:
 packages:
   HaishinKit:
     url: https://github.com/HaishinKit/HaishinKit.swift.git
-    exactVersion: 1.9.10
+    exactVersion: 1.9.9
   FFmpegKit:
     url: https://github.com/kingslay/FFmpegKit.git
     branch: main
