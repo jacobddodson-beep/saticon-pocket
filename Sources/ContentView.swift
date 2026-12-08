@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -14,10 +15,11 @@ enum ActiveDrawer: String, CaseIterable {
 final class SaticonStudioModel: ObservableObject {
     let engine = MetalSaticonEngine()
     let previewCoordinator: MetalPreviewCoordinator
-    let receiver = MPEG2UDPReceiver()
-    let hardware = VRDHardwareController()
-    let recorder = MasterRecorder()
-    let youtube  = YouTubeLiveManager()
+    var receiver = MPEG2UDPReceiver()
+    var hardware = VRDHardwareController()
+    var recorder = MasterRecorder()
+    var youtube  = YouTubeLiveManager()
+    private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
     @Published var pillarbox16x9: Bool = false {
@@ -47,6 +49,10 @@ final class SaticonStudioModel: ObservableObject {
     init() {
         let dev = engine?.device ?? MTLCreateSystemDefaultDevice()!
         self.previewCoordinator = MetalPreviewCoordinator(device: dev)
+        receiver.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        hardware.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        youtube.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         wirePipeline()
         receiver.start(port: 5000)
     }

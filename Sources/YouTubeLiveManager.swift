@@ -47,8 +47,10 @@ final class YouTubeLiveManager: ObservableObject {
             maxKeyFrameIntervalDuration: 2
         )
         if includeMicAudio, let mic = AVCaptureDevice.default(for: .audio) {
-            st.attachAudio(mic) { err in
-                print("[YouTubeLive] Mic attach err: \(err)")
+            st.attachAudio(mic) { _, err in
+                if let err = err {
+                    print("[YouTubeLive] Mic attach err: \(err)")
+                }
             }
         }
         st.frameRate = 59.94

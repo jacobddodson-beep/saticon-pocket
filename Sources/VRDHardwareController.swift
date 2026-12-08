@@ -71,7 +71,7 @@ final class VRDHardwareController: ObservableObject {
 
     func sendRaw(op: UInt16, arg0: UInt16, arg1: UInt16, label: String) {
         guard sockFd >= 0 else { return }
-        var words: [UInt16] = [0xCAFE.littleEndian, op.littleEndian, arg0.littleEndian, arg1.littleEndian]
+        var words: [UInt16] = [UInt16(0xCAFE).littleEndian, op.littleEndian, arg0.littleEndian, arg1.littleEndian]
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
