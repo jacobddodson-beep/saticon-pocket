@@ -9,20 +9,36 @@ final class MPEG2UDPReceiver: ObservableObject {
     @Published var isReceivingLive: Bool = false
     @Published var demoMode: Bool = false
     @Published var fps: Double = 0.0
+    @Published var vrdAudioDetected: Bool = false
+    @Published var vrdAudioFormat: String = "NO AUDIO PID"
 
     private let bridge = MPEG2DecoderBridge()
     private var demoTimer: DispatchSourceTimer?
     private var demoFrameCount: Int = 0
     private var fpsCounter: Int = 0
     private var fpsStart: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var lastAudioReportTime: CFAbsoluteTime = 0
 
     var onYUVFrame: ((UnsafeRawPointer, Int, UnsafeRawPointer, Int, UnsafeRawPointer, Int) -> Void)?
+    var onVRDAudioPCM: ((UnsafePointer<Float>, Int, Double, String) -> Void)?
 
     func start(port: Int32 = 5000) {
         bridge.startUDPPort(port, onFrame: { [weak self] y, ys, cb, cbs, cr, crs, _, _ in
             guard let self = self, !self.demoMode else { return }
             self.tickFPS(live: true)
             self.onYUVFrame?(y, Int(ys), cb, Int(cbs), cr, Int(crs))
+        }, onAudio: { [weak self] samples, count, sampleRate, codecName in
+            guard let self = self, !self.demoMode else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - self.lastAudioReportTime > 1.5 {
+                self.lastAudioReportTime = now
+                let fmtLabel = "\(codecName) \(sampleRate / 1000)kHz"
+                DispatchQueue.main.async {
+                    self.vrdAudioDetected = true
+                    self.vrdAudioFormat = fmtLabel
+                }
+            }
+            self.onVRDAudioPCM?(samples, Int(count), Double(sampleRate), codecName)
         }, onStatus: { [weak self] msg in
             DispatchQueue.main.async {
                 self?.statusText = msg

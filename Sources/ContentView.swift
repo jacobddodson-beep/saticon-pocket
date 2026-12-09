@@ -124,6 +124,9 @@ final class SaticonStudioModel: ObservableObject {
             self.recorder.appendAudio(sampleBuffer: sb)
             self.youtube.appendAudio(sampleBuffer: sb)
         }
+        receiver.onVRDAudioPCM = { [weak self] samples, count, sr, _ in
+            self?.audio.ingestVRDAudio(samples: samples, count: count, sampleRate: sr)
+        }
         wirePipeline()
         receiver.start(port: 5000)
     }
@@ -1710,14 +1713,20 @@ struct ContentView: View {
     // MARK: 04 — BROADCAST AUDIO DSP BLADE (Shure Prologue 24L -> SM58 + 48 kHz Denoise + Lip-Sync!)
     private var audioBladeBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Connected USB-C / Mic Header + Apple A19 Neural Voice Isolation Button
+            // Connected USB-C / VRD-MC3 Audio Source Header + Apple A19 Neural Voice Isolation Button
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(studio.audio.activeInputName.uppercased())
+                    Text(studio.audio.params.inputSource == .vrdRCA
+                         ? "VRD-MC3 RCA (\(studio.receiver.vrdAudioFormat))"
+                         : (studio.audio.params.inputSource == .bothMix
+                            ? "\(studio.audio.activeInputName.uppercased()) + VRD RCA"
+                            : studio.audio.activeInputName.uppercased()))
                         .font(.system(size: 10, weight: .heavy, design: .monospaced))
                         .foregroundColor(CyberTheme.celadon)
                         .lineLimit(1)
-                    Text("48 kHz CENTERED MONO  •  \(studio.audio.micModeLabel)")
+                    Text(studio.audio.params.inputSource == .vrdRCA
+                         ? "UDP:5000 EMBEDDED AUDIO  •  NATIVE SYNC (0ms)"
+                         : "48 kHz CENTERED MONO  •  \(studio.audio.micModeLabel)")
                         .font(.system(size: 8, weight: .semibold, design: .monospaced))
                         .foregroundColor(CyberTheme.inkDim)
                         .lineLimit(1)
@@ -1731,6 +1740,33 @@ struct ContentView: View {
                         .background(CyberTheme.voidBg.opacity(0.6))
                         .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.7), lineWidth: 0.75))
                 }
+            }
+
+            // 3-Way Live Audio Ingress Switcher: USB / MIC  |  VRD-MC3 RCA  |  BOTH MIX!
+            HStack(spacing: 5) {
+                ForEach(AudioInputSource.allCases) { src in
+                    let sel = (studio.audio.params.inputSource == src)
+                    let acc: Color = (src == .vrdRCA) ? CyberTheme.copperGlow : (src == .bothMix ? CyberTheme.jade : CyberTheme.mint)
+                    Button(action: { studio.audio.params.inputSource = src }) {
+                        VStack(spacing: 2) {
+                            Text(src.rawValue)
+                                .font(.system(size: 8.5, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                .foregroundColor(sel ? CyberTheme.deepInk : CyberTheme.ink)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(sel ? acc : CyberTheme.voidBg.opacity(0.5))
+                        .overlay(Rectangle().stroke(sel ? acc : CyberTheme.celadon.opacity(0.28), lineWidth: 0.85))
+                    }
+                }
+            }
+
+            if studio.audio.params.inputSource == .bothMix {
+                plasmaMeter("VRD-MC3 RCA Aux Mix", value: $studio.audio.params.vrdAuxMix, range: 0...1, pct: true, accent: CyberTheme.copperGlow, note: SaticonFieldGuide.catAudio)
+            } else if studio.audio.params.inputSource == .vrdRCA && !studio.receiver.vrdAudioDetected {
+                Text("WAITING FOR VRD-MC3 AUDIO PID ON UDP:5000 (CHECK RCA INPUT)")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundColor(CyberTheme.copper)
             }
 
             // Live 20-Segment Botanical Plasma VU & Gain-Reduction Meters!

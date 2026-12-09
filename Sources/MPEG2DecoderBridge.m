@@ -1,4 +1,6 @@
 #import "MPEG2DecoderBridge.h"
+#include <math.h>
+#include <stdlib.h>
 
 #if __has_include(<Libavformat/avformat.h>)
   #define HAS_FFMPEG 1
@@ -36,8 +38,140 @@
     self.running = NO;
 }
 
+#if HAS_FFMPEG
+/// Opens any audio decoder (AC-3, MP2, DVD LPCM, AAC) embedded inside the VRD-MC3 MPEG-2 Program Stream.
+static AVCodecContext *openAudioDecoderForStream(AVStream *stream, NSString **outName) {
+    if (!stream || !stream->codecpar || stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
+        return NULL;
+    }
+    const AVCodec *aCodec = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!aCodec) return NULL;
+    AVCodecContext *ctx = avcodec_alloc_context3(aCodec);
+    if (!ctx) return NULL;
+    if (avcodec_parameters_to_context(ctx, stream->codecpar) < 0) {
+        avcodec_free_context(&ctx);
+        return NULL;
+    }
+    if (avcodec_open2(ctx, aCodec, NULL) < 0) {
+        avcodec_free_context(&ctx);
+        return NULL;
+    }
+    if (outName) {
+        *outName = [NSString stringWithUTF8String:(aCodec->name ? aCodec->name : "pcm")].uppercaseString;
+    }
+    return ctx;
+}
+
+/// Converts any decoded FFmpeg audio AVFrame (FLTP, FLT, S16P, S16, S32P, S32 — mono or stereo)
+/// cleanly into centered mono float32 (-1..1) without external libswresample header dependencies.
+static int extractMonoFloatFromAVFrame(AVFrame *aFrame, float *outBuf, int maxSamples) {
+    if (!aFrame || aFrame->nb_samples <= 0 || !aFrame->data[0]) return 0;
+    int n = aFrame->nb_samples;
+    if (n > maxSamples) n = maxSamples;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 28, 100)
+    int ch = aFrame->ch_layout.nb_channels;
+#else
+    int ch = aFrame->channels;
+#endif
+    if (ch < 1) ch = 1;
+    enum AVSampleFormat fmt = (enum AVSampleFormat)aFrame->format;
+
+    switch (fmt) {
+        case AV_SAMPLE_FMT_FLTP: {
+            const float *c0 = (const float *)aFrame->data[0];
+            const float *c1 = (ch >= 2 && aFrame->data[1]) ? (const float *)aFrame->data[1] : NULL;
+            for (int i = 0; i < n; i++) {
+                float l = c0[i];
+                if (c1) {
+                    float r = c1[i];
+                    // Preserve full level if user plugged mono 1983 Saticon RCA into only Left or Right jack!
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        case AV_SAMPLE_FMT_FLT: {
+            const float *p = (const float *)aFrame->data[0];
+            for (int i = 0; i < n; i++) {
+                float l = p[i * ch];
+                if (ch >= 2) {
+                    float r = p[i * ch + 1];
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        case AV_SAMPLE_FMT_S16P: {
+            const int16_t *c0 = (const int16_t *)aFrame->data[0];
+            const int16_t *c1 = (ch >= 2 && aFrame->data[1]) ? (const int16_t *)aFrame->data[1] : NULL;
+            const float inv = 1.0f / 32768.0f;
+            for (int i = 0; i < n; i++) {
+                float l = (float)c0[i] * inv;
+                if (c1) {
+                    float r = (float)c1[i] * inv;
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        case AV_SAMPLE_FMT_S16: {
+            const int16_t *p = (const int16_t *)aFrame->data[0];
+            const float inv = 1.0f / 32768.0f;
+            for (int i = 0; i < n; i++) {
+                float l = (float)p[i * ch] * inv;
+                if (ch >= 2) {
+                    float r = (float)p[i * ch + 1] * inv;
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        case AV_SAMPLE_FMT_S32P: {
+            const int32_t *c0 = (const int32_t *)aFrame->data[0];
+            const int32_t *c1 = (ch >= 2 && aFrame->data[1]) ? (const int32_t *)aFrame->data[1] : NULL;
+            const float inv = 1.0f / 2147483648.0f;
+            for (int i = 0; i < n; i++) {
+                float l = (float)c0[i] * inv;
+                if (c1) {
+                    float r = (float)c1[i] * inv;
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        case AV_SAMPLE_FMT_S32: {
+            const int32_t *p = (const int32_t *)aFrame->data[0];
+            const float inv = 1.0f / 2147483648.0f;
+            for (int i = 0; i < n; i++) {
+                float l = (float)p[i * ch] * inv;
+                if (ch >= 2) {
+                    float r = (float)p[i * ch + 1] * inv;
+                    outBuf[i] = (fabsf(r) < 0.0005f) ? l : ((fabsf(l) < 0.0005f) ? r : (l + r) * 0.7071f);
+                } else {
+                    outBuf[i] = l;
+                }
+            }
+            return n;
+        }
+        default:
+            return 0;
+    }
+}
+#endif
+
 - (void)startUDPPort:(int)port
              onFrame:(MPEG2FrameCallback)callback
+             onAudio:(nullable MPEG2AudioCallback)audioCallback
             onStatus:(void (^)(NSString *status))statusCallback {
     self.running = YES;
     __weak typeof(self) weakSelf = self;
@@ -45,6 +179,9 @@
     dispatch_async(self.decodeQueue, ^{
 #if HAS_FFMPEG
         avformat_network_init();
+        const int kMaxAudioSamples = 8192;
+        float *monoAudioBuf = (float *)malloc(sizeof(float) * kMaxAudioSamples);
+
         while (weakSelf.running) {
             NSString *url = [NSString stringWithFormat:@"udp://0.0.0.0:%d?fifo_size=5000000&overrun_nonfatal=1&timeout=2000000", port];
             AVFormatContext *fmtCtx = avformat_alloc_context();
@@ -88,10 +225,22 @@
                 continue;
             }
 
-            if (statusCallback) statusCallback(@"LIVE — Locked 720x480i MPEG-2 from VRD-MC3!");
+            // Also probe embedded VRD-MC3 RCA audio stream (AC-3 / MP2 / LPCM) if already discovered!
+            int aIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+            AVCodecContext *aDecCtx = NULL;
+            NSString *aCodecName = @"AC3";
+            if (aIdx >= 0) {
+                aDecCtx = openAudioDecoderForStream(fmtCtx->streams[aIdx], &aCodecName);
+            }
+
+            if (statusCallback) {
+                NSString *audTag = aDecCtx ? [NSString stringWithFormat:@" + %@ AUDIO", aCodecName] : @"";
+                statusCallback([NSString stringWithFormat:@"LIVE — 720x480i MPEG-2%@ from VRD-MC3!", audTag]);
+            }
 
             AVPacket *pkt = av_packet_alloc();
             AVFrame *frame = av_frame_alloc();
+            AVFrame *aFrame = av_frame_alloc();
 
             while (weakSelf.running && av_read_frame(fmtCtx, pkt) >= 0) {
                 if (pkt->stream_index == vIdx) {
@@ -106,15 +255,43 @@
                             }
                         }
                     }
+                } else if (audioCallback && monoAudioBuf) {
+                    // Lazy-lock VRD-MC3 audio stream if its first PES packet arrived after initial probe!
+                    if (aDecCtx == NULL && pkt->stream_index >= 0 && pkt->stream_index < (int)fmtCtx->nb_streams) {
+                        AVStream *cand = fmtCtx->streams[pkt->stream_index];
+                        if (cand->codecpar && cand->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+                            aDecCtx = openAudioDecoderForStream(cand, &aCodecName);
+                            if (aDecCtx) {
+                                aIdx = pkt->stream_index;
+                                if (statusCallback) {
+                                    statusCallback([NSString stringWithFormat:@"LIVE — 720x480i MPEG-2 + %@ AUDIO!", aCodecName]);
+                                }
+                            }
+                        }
+                    }
+                    if (aDecCtx && pkt->stream_index == aIdx) {
+                        if (avcodec_send_packet(aDecCtx, pkt) == 0) {
+                            while (avcodec_receive_frame(aDecCtx, aFrame) == 0) {
+                                int cnt = extractMonoFloatFromAVFrame(aFrame, monoAudioBuf, kMaxAudioSamples);
+                                if (cnt > 0) {
+                                    int sr = (aFrame->sample_rate > 1000) ? aFrame->sample_rate : 48000;
+                                    audioCallback(monoAudioBuf, cnt, sr, aCodecName);
+                                }
+                            }
+                        }
+                    }
                 }
                 av_packet_unref(pkt);
             }
 
+            av_frame_free(&aFrame);
             av_frame_free(&frame);
             av_packet_free(&pkt);
+            if (aDecCtx) avcodec_free_context(&aDecCtx);
             avcodec_free_context(&decCtx);
             avformat_close_input(&fmtCtx);
         }
+        if (monoAudioBuf) free(monoAudioBuf);
 #else
         if (statusCallback) statusCallback(@"Demo Mode (link FFmpegKit Libavcodec for live UDP MPEG-2)");
 #endif

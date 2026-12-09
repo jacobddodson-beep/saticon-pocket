@@ -4,6 +4,14 @@ import CoreMedia
 import Foundation
 import QuartzCore
 
+/// Selectable live audio ingest source for SaticonPocket.
+enum AudioInputSource: String, CaseIterable, Identifiable {
+    case iosMic  = "USB / MIC"
+    case vrdRCA  = "VRD-MC3"
+    case bothMix = "BOTH MIX"
+    var id: String { rawValue }
+}
+
 /// 1-Tap Broadcast Microphone Presets tailored for vintage dynamic mics & live copy-shop streaming.
 enum AudioPreset: String, CaseIterable, Identifiable {
     case prologueSM58  = "24L → SM58"
@@ -15,6 +23,8 @@ enum AudioPreset: String, CaseIterable, Identifiable {
 
 /// Thread-safe value snapshot of all real-time audio DSP parameters.
 struct AudioDSPParams: Equatable {
+    var inputSource: AudioInputSource = .iosMic
+    var vrdAuxMix: Float = 0.65           // 0 .. 1 blend level for VRD-MC3 RCA in BOTH MIX mode
     var bypass: Bool = false
     var muted: Bool = false
     var inputGainDb: Float = 3.0          // -12 .. +24 dB preamp trim
@@ -379,6 +389,13 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     private var delayRing = [Float](repeating: 0, count: 16384)
     private var delayWriteIdx: Int = 0
 
+    // Thread-safe FIFO holding decoded VRD-MC3 RCA audio samples for BOTH MIX mode
+    private let vrdRingLock = NSLock()
+    private var vrdRing = [Float](repeating: 0, count: 16384)
+    private var vrdRingRead: Int = 0
+    private var vrdRingWrite: Int = 0
+    private var vrdScratch = [Float](repeating: 0, count: 4096)
+
     // Pre-allocated scratch buffers (zero heap churn on audio thread!)
     private var monoScratch = [Float](repeating: 0, count: 4096)
     private var outInt16Scratch = [Int16](repeating: 0, count: 4096)
@@ -627,8 +644,71 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         }
     }
 
-    // MARK: - Real-Time Audio Callback (48 kHz)
+    /// Ingests decoded 48 kHz mono Float samples straight from Sony VRD-MC3 UDP:5000 MPEG-2 PS!
+    func ingestVRDAudio(samples: UnsafePointer<Float>, count: Int, sampleRate: Double) {
+        guard count > 0 else { return }
+        paramLock.lock()
+        let src = dspParams.inputSource
+        paramLock.unlock()
+
+        if src == .iosMic {
+            return
+        }
+
+        if src == .bothMix {
+            // Queue into VRD aux ring buffer to mix smoothly with USB / iRig Pre 2 mic!
+            vrdRingLock.lock()
+            let mask = vrdRing.count - 1
+            for i in 0..<count {
+                vrdRing[vrdRingWrite] = samples[i]
+                vrdRingWrite = (vrdRingWrite + 1) & mask
+                if vrdRingWrite == vrdRingRead {
+                    vrdRingRead = (vrdRingRead + 1) & mask
+                }
+            }
+            vrdRingLock.unlock()
+            return
+        }
+
+        // Pure VRD-MC3 RCA mode: copy samples and process directly through the full SM58 broadcast DSP!
+        let copyBuf = Array(UnsafeBufferPointer(start: samples, count: count))
+        let fs = sampleRate > 1000 ? sampleRate : 48000.0
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.consumerLock.lock()
+            let active = !self.activeConsumers.isEmpty
+            self.consumerLock.unlock()
+            guard active else { return }
+
+            if self.monoScratch.count < copyBuf.count {
+                self.monoScratch = [Float](repeating: 0, count: copyBuf.count)
+                self.outInt16Scratch = [Int16](repeating: 0, count: copyBuf.count)
+            }
+            var inPeak: Float = 0
+            for i in 0..<copyBuf.count {
+                let v = copyBuf[i]
+                self.monoScratch[i] = v
+                inPeak = max(inPeak, abs(v))
+            }
+            let nowPts = CMTime(seconds: CACurrentMediaTime(), preferredTimescale: 60000)
+            self.runBroadcastDSPAndEmit(
+                numFrames: copyBuf.count,
+                fs: fs,
+                inPeak: inPeak,
+                pts: nowPts,
+                isVRDDirect: true
+            )
+        }
+    }
+
+    // MARK: - Real-Time Audio Callback (48 kHz iOS / USB-C Mic)
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        paramLock.lock()
+        let src = dspParams.inputSource
+        paramLock.unlock()
+        // In pure VRD-MC3 RCA mode, skip iPhone/USB mic callback cleanly!
+        if src == .vrdRCA { return }
+
         guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return }
         let asbd = asbdPtr.pointee
@@ -684,7 +764,6 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 for i in 0..<numFrames {
                     let l = Float(i16Ptr[i * channels]) * invScale
                     let r = Float(i16Ptr[i * channels + 1]) * invScale
-                    // If one channel is silent (Scarlett Solo Ch1), preserve full gain instead of -6dB drop!
                     let v = (abs(r) < 0.0005) ? l : ((abs(l) < 0.0005) ? r : (l + r) * 0.7071)
                     monoScratch[i] = v
                     inPeak = max(inPeak, abs(v))
@@ -692,6 +771,22 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             }
         }
 
+        runBroadcastDSPAndEmit(
+            numFrames: numFrames,
+            fs: fs,
+            inPeak: inPeak,
+            pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            isVRDDirect: false
+        )
+    }
+
+    private func runBroadcastDSPAndEmit(
+        numFrames: Int,
+        fs: Double,
+        inPeak: Float,
+        pts: CMTime,
+        isVRDDirect: Bool
+    ) {
         // Snapshot DSP parameters atomically
         paramLock.lock()
         let p = dspParams
@@ -721,16 +816,33 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             }
         }
 
+        // Pull VRD-MC3 Aux samples if in BOTH MIX mode
+        let mixVRDAux = (!isVRDDirect && p.inputSource == .bothMix && p.vrdAuxMix > 0.005)
+        if mixVRDAux {
+            if vrdScratch.count < numFrames {
+                vrdScratch = [Float](repeating: 0, count: numFrames)
+            }
+            vrdRingLock.lock()
+            let vMask = vrdRing.count - 1
+            for i in 0..<numFrames {
+                if vrdRingRead != vrdRingWrite {
+                    vrdScratch[i] = vrdRing[vrdRingRead]
+                    vrdRingRead = (vrdRingRead + 1) & vMask
+                } else {
+                    vrdScratch[i] = 0
+                }
+            }
+            vrdRingLock.unlock()
+        }
+
         // 4. Stages 3-6 (Sample-by-Sample Zero-Latency Broadcast Strip):
-        //    Handling-Thump Killer -> Soft Expander -> SM58 EQ -> Hiss Guard -> Harmonic Exciter ->
-        //    Vocal Opto Compressor -> 6.5 kHz De-Esser -> -1 dBFS Limiter -> Lip-Sync Delay -> Mute Ramp
         let gateThreshLin = pow(10.0, Double(p.gateThresholdDb) / 20.0)
         let gateActive = (p.gateThresholdDb > -64.0)
         let gateAtt = exp(-1.0 / (0.006 * fs))
         let gateRel = exp(-1.0 / (0.130 * fs))
 
-        let compThreshDb = -14.0 - Double(p.compAmount) * 14.0      // -14 .. -28 dB
-        let compRatio = 1.8 + Double(p.compAmount) * 2.4            // 1.8:1 .. 4.2:1
+        let compThreshDb = -14.0 - Double(p.compAmount) * 14.0
+        let compRatio = 1.8 + Double(p.compAmount) * 2.4
         let compMakeupLin = pow(10.0, (Double(p.compAmount) * 5.0) / 20.0)
         let compAtt = exp(-1.0 / (0.010 * fs))
         let compRel = exp(-1.0 / (0.115 * fs))
@@ -738,32 +850,31 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         let deEssRel = exp(-1.0 / (0.025 * fs))
         let thumpRel = exp(-1.0 / (0.035 * fs))
 
-        let delaySamples = min(delayRing.count - 2, max(0, Int(round(Double(p.syncDelayMs) * 0.001 * fs))))
+        // VRD-MC3 embedded audio is already natively synced with MPEG-2 video (0 ms delay)!
+        let effectiveDelayMs: Double = isVRDDirect ? 0.0 : Double(p.syncDelayMs)
+        let delaySamples = min(delayRing.count - 2, max(0, Int(round(effectiveDelayMs * 0.001 * fs))))
         let ringMask = delayRing.count - 1
         let muteTarget: Double = p.muted ? 0.0 : 1.0
-        let muteStep: Double = 1.0 / (0.010 * fs) // 10ms click-free mute ramp
+        let muteStep: Double = 1.0 / (0.010 * fs)
+        let vrdGain = Double(p.vrdAuxMix)
 
         var outPeak: Float = 0
         for i in 0..<numFrames {
             var x = Double(monoScratch[i])
 
             if !p.bypass {
-                // 2b. Low-Mid Handling-Thump Impulse Killer (catches 100-320 Hz finger rubs without hurting voice!)
                 if p.thumpKiller > 0.01 {
                     let lowBand = thumpLowBP.process(x)
                     let midBand = thumpMidBP.process(x)
                     let aLow = abs(lowBand), aMid = abs(midBand)
                     thumpEnvLow = aLow > thumpEnvLow ? (0.82 * thumpEnvLow + 0.18 * aLow) : (thumpRel * thumpEnvLow)
                     thumpEnvMid = aMid > thumpEnvMid ? (0.85 * thumpEnvMid + 0.15 * aMid) : (thumpRel * thumpEnvMid)
-                    // Pure handling bump has huge low-band energy with almost zero 1.4 kHz vocal formant!
                     let ratio = thumpEnvLow / (thumpEnvMid + 0.004)
                     let targetDip = (ratio > 2.6) ? max(1.0 - 0.85 * Double(p.thumpKiller), 2.6 / ratio) : 1.0
                     thumpDipGain = 0.90 * thumpDipGain + 0.10 * targetDip
-                    // Subtract damped low-band bump cleanly
                     x = x - lowBand * (1.0 - thumpDipGain)
                 }
 
-                // 3. Soft Downward Expander (quiets room pauses cleanly without hard gate clicks)
                 if gateActive {
                     let ax = abs(x)
                     gateEnv = ax > gateEnv ? (gateAtt * gateEnv + (1.0 - gateAtt) * ax) : (gateRel * gateEnv + (1.0 - gateRel) * ax)
@@ -778,7 +889,6 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                     x *= gateGain
                 }
 
-                // 4. SM58 Parametric Sculpting EQ + 13.5 kHz Prologue Hiss Guard
                 x = mudEQ.process(x)
                 x = presenceEQ.process(x)
                 x = airShelf.process(x)
@@ -786,16 +896,13 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                     x = hissLPF.process(x)
                 }
 
-                // 5. High-Frequency Harmonic Exciter (synthesizes crisp 8-16 kHz harmonics from 4-8 kHz!)
                 if p.exciterMix > 0.005 {
                     let bp = exciterBP.process(x)
-                    // Asymmetric warm harmonic generator (even 2nd + odd 3rd harmonics)
                     let sat = tanh(bp * 2.6) + 0.18 * (bp * bp)
                     let sheen = exciterOutHP.process(sat)
                     x += sheen * Double(p.exciterMix) * 0.55
                 }
 
-                // 6a. Subtle 6.5 kHz Dynamic De-Esser
                 if p.deEsserAmount > 0.01 {
                     let sib = deEssBP.process(x)
                     let asib = abs(sib)
@@ -807,7 +914,6 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                     }
                 }
 
-                // 6b. Broadcast Vocal Opto Compressor
                 if p.compAmount > 0.01 {
                     let ax = abs(x)
                     compEnv = ax > compEnv ? (compAtt * compEnv + (1.0 - compAtt) * ax) : (compRel * compEnv + (1.0 - compRel) * ax)
@@ -819,16 +925,28 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                     x *= compGain * compMakeupLin
                     maxGrDb = max(maxGrDb, Float(targetGrDb))
                 }
+            }
 
-                // 6c. -1.0 dBFS True-Peak Brick-Wall Safety Limiter
+            // Apply Lip-Sync delay to the USB/iPhone voice channel BEFORE blending already-synced VRD-MC3 RCA aux!
+            delayRing[delayWriteIdx] = Float(x)
+            let readIdx = (delayWriteIdx - delaySamples) & ringMask
+            var mixed = Double(delayRing[readIdx])
+            delayWriteIdx = (delayWriteIdx + 1) & ringMask
+
+            if mixVRDAux {
+                mixed += Double(vrdScratch[i]) * vrdGain
+            }
+
+            // Master -1.0 dBFS True-Peak Brick-Wall Safety Limiter (protects final combined bus!)
+            if !p.bypass || mixVRDAux {
                 let ceiling = 0.891
-                let axLim = abs(x)
+                let axLim = abs(mixed)
                 if axLim * limGain > ceiling {
                     limGain = ceiling / max(1e-6, axLim)
                 } else {
                     limGain = min(1.0, limGain + (1.0 - limRel) * (1.0 - limGain))
                 }
-                x *= limGain
+                mixed *= limGain
             }
 
             // Smooth 10ms click-free live MUTE ramp
@@ -837,19 +955,11 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             } else if muteRamp > muteTarget {
                 muteRamp = max(muteTarget, muteRamp - muteStep)
             }
-            x *= muteRamp
+            mixed *= muteRamp
 
-            // Hard safety clamp
-            let clamped = Float(max(-0.995, min(0.995, x)))
+            let clamped = Float(max(-0.995, min(0.995, mixed)))
             outPeak = max(outPeak, abs(clamped))
-
-            // 7. Lip-Sync Delay Ring Buffer (0..200 ms)
-            delayRing[delayWriteIdx] = clamped
-            let readIdx = (delayWriteIdx - delaySamples) & ringMask
-            let delayed = delayRing[readIdx]
-            delayWriteIdx = (delayWriteIdx + 1) & ringMask
-
-            outInt16Scratch[i] = Int16(max(-32767, min(32767, lrintf(delayed * 32767.0))))
+            outInt16Scratch[i] = Int16(max(-32767, min(32767, lrintf(clamped * 32767.0))))
         }
 
         // Pack processed centered-mono 16-bit PCM into a fresh CMSampleBuffer for Recorder & YouTube!
@@ -857,7 +967,7 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             samples: &outInt16Scratch,
             count: numFrames,
             sampleRate: fs,
-            pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            pts: pts
         ) {
             onProcessedSampleBuffer?(outSB)
         }
