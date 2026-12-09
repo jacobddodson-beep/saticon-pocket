@@ -46,6 +46,7 @@ final class SaticonStudioModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
+    @Published var spanRateMode: SpanRateMode = .auto60p
     @Published var activePreset: String = "gold"
     @Published var pillarbox16x9: Bool = false {
         didSet { uniforms.outWidth = pillarbox16x9 ? 1920 : 1440 }
@@ -54,6 +55,27 @@ final class SaticonStudioModel: ObservableObject {
     @Published var loadedLutName: String = "None"
     @Published var youtubeVideoID: String = ""
     @Published var showGuides: Bool = false
+
+    // Live output render & A19 Pro ANE telemetry (updated 1 Hz)
+    @Published var renderFps: Double = 0.0
+    @Published var aneMs: Double = 0.0
+    @Published var aneModeSummary: String = "ANE Ready"
+    @Published var droppedFrames: Int = 0
+
+    // Decoupled 1-slot "latest frame wins" double-buffer (prevents UDP FIFO lag & slow motion forever!)
+    private let renderQueue = DispatchQueue(label: "com.saticon.metalrender", qos: .userInteractive)
+    private let frameLock = NSLock()
+    private var hasPendingFrame: Bool = false
+    private var isRendering: Bool = false
+    private var pendingY  = [UInt8](repeating: 16,  count: 720 * 480)
+    private var pendingCb = [UInt8](repeating: 128, count: 360 * 240)
+    private var pendingCr = [UInt8](repeating: 128, count: 360 * 240)
+    private var renderY   = [UInt8](repeating: 16,  count: 720 * 480)
+    private var renderCb  = [UInt8](repeating: 128, count: 360 * 240)
+    private var renderCr  = [UInt8](repeating: 128, count: 360 * 240)
+    private var renderFieldCounter: Int = 0
+    private var renderFpsStart: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var pendingDropCount: Int = 0
 
     // Live VRD-MC3 Hardware Silicon mirror sliders
     @Published var saaBrightness: Double = 0x80
@@ -90,18 +112,118 @@ final class SaticonStudioModel: ObservableObject {
 
     private func wirePipeline() {
         receiver.onYUVFrame = { [weak self] y, ys, cb, cbs, cr, crs in
-            guard let self = self, let eng = self.engine else { return }
+            guard let self = self else { return }
+            self.frameLock.lock()
+            if self.hasPendingFrame {
+                self.pendingDropCount += 1
+            }
+            Self.copyPlane(src: y,  srcStride: ys,  dst: &self.pendingY,  width: 720, height: 480)
+            Self.copyPlane(src: cb, srcStride: cbs, dst: &self.pendingCb, width: 360, height: 240)
+            Self.copyPlane(src: cr, srcStride: crs, dst: &self.pendingCr, width: 360, height: 240)
+            self.hasPendingFrame = true
+            let shouldStart = !self.isRendering
+            if shouldStart {
+                self.isRendering = true
+            }
+            self.frameLock.unlock()
+
+            if shouldStart {
+                self.renderQueue.async { [weak self] in
+                    self?.drainRenderLoop()
+                }
+            }
+        }
+    }
+
+    private static func copyPlane(src: UnsafeRawPointer, srcStride: Int, dst: inout [UInt8], width: Int, height: Int) {
+        dst.withUnsafeMutableBytes { dstBuf in
+            guard let dstBase = dstBuf.baseAddress else { return }
+            if srcStride == width {
+                memcpy(dstBase, src, width * height)
+            } else {
+                for row in 0..<height {
+                    memcpy(dstBase.advanced(by: row * width), src.advanced(by: row * srcStride), width)
+                }
+            }
+        }
+    }
+
+    private func drainRenderLoop() {
+        guard let eng = self.engine else {
+            frameLock.lock()
+            isRendering = false
+            frameLock.unlock()
+            return
+        }
+
+        while true {
+            frameLock.lock()
+            guard hasPendingFrame else {
+                isRendering = false
+                frameLock.unlock()
+                return
+            }
+            swap(&pendingY, &renderY)
+            swap(&pendingCb, &renderCb)
+            swap(&pendingCr, &renderCr)
+            hasPendingFrame = false
+            frameLock.unlock()
+
             let u = self.uniforms
-            let outFrames = eng.processInterlacedFrame(
-                yData: y, yStride: ys,
-                cbData: cb, cbStride: cbs,
-                crData: cr, crStride: crs,
-                uniforms: u
-            )
-            for pb in outFrames {
+            let mode = self.spanRateMode
+
+            let outFrames: [CVPixelBuffer] = renderY.withUnsafeBytes { yp in
+                renderCb.withUnsafeBytes { cbp in
+                    renderCr.withUnsafeBytes { crp in
+                        eng.processInterlacedFrame(
+                            yData: yp.baseAddress!, yStride: 720,
+                            cbData: cbp.baseAddress!, cbStride: 360,
+                            crData: crp.baseAddress!, crStride: 360,
+                            uniforms: u,
+                            spanRateMode: mode
+                        )
+                    }
+                }
+            }
+
+            for (fieldIdx, pb) in outFrames.enumerated() {
                 self.previewCoordinator.submit(pb)
-                self.recorder.append(pixelBuffer: pb)
-                self.youtube.append(pixelBuffer: pb)
+                self.recorder.append(pixelBuffer: pb, fieldOffset: fieldIdx)
+                self.youtube.append(pixelBuffer: pb, fieldOffset: fieldIdx)
+            }
+
+            renderFieldCounter += outFrames.count
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - renderFpsStart >= 1.0 {
+                let measured = Double(renderFieldCounter) / (now - renderFpsStart)
+                renderFieldCounter = 0
+                renderFpsStart = now
+
+                frameLock.lock()
+                let drops = pendingDropCount
+                pendingDropCount = 0
+                frameLock.unlock()
+
+                let ms = eng.spanEngine.avgInferenceMs
+                let dual = eng.lastFrameRanDualFieldSpan
+                let label = eng.spanEngine.computeLabel
+                let summary: String
+                if !eng.spanEngine.isReady {
+                    summary = "Lanczos Only"
+                } else if u.spanEnabled == 0 || u.bypass != 0 {
+                    summary = "\(label) Idle"
+                } else if ms > 0.01 {
+                    summary = String(format: "%@ • %.1f ms • %@", label, ms, dual ? "Dual 60p" : "Smart 60p")
+                } else {
+                    summary = "\(label) Ready"
+                }
+
+                DispatchQueue.main.async {
+                    self.renderFps = measured
+                    self.aneMs = ms
+                    self.aneModeSummary = summary
+                    self.droppedFrames = drops
+                }
             }
         }
     }
@@ -277,8 +399,8 @@ struct ContentView: View {
                 text: studio.hardware.usbEthernetConnected ? studio.hardware.usbLocalIP : "VRD WAIT"
             )
             telemetryChip(
-                dot: studio.receiver.fps > 1 ? BroadcastTheme.green : .gray,
-                text: String(format: "%.0ffps", studio.receiver.fps)
+                dot: studio.renderFps > 45 ? BroadcastTheme.green : (studio.renderFps > 1 ? BroadcastTheme.amber : .gray),
+                text: String(format: "%.0ffps", studio.renderFps > 0.1 ? studio.renderFps : studio.receiver.fps)
             )
             telemetryChip(
                 dot: studio.uniforms.spanEnabled != 0 ? BroadcastTheme.violet : .gray,
@@ -438,8 +560,8 @@ struct ContentView: View {
                 text: studio.spanBadgeText
             )
             telemetryChip(
-                dot: studio.receiver.fps > 1 ? BroadcastTheme.green : .gray,
-                text: String(format: "%.1fp • %d×1080", studio.receiver.fps, studio.uniforms.outWidth)
+                dot: studio.renderFps > 45 ? BroadcastTheme.green : (studio.renderFps > 1 ? BroadcastTheme.amber : .gray),
+                text: String(format: "%.1fp • %d×1080", studio.renderFps > 0.1 ? studio.renderFps : studio.receiver.fps, studio.uniforms.outWidth)
             )
 
             Spacer()
@@ -641,9 +763,14 @@ struct ContentView: View {
     private var spanInspector: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("A19 PRO NEURAL ENGINE • 2xLiveActionV1_SPAN")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(BroadcastTheme.violet)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("A19 PRO NEURAL ENGINE • 2xLiveActionV1_SPAN")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BroadcastTheme.violet)
+                    Text(studio.aneModeSummary)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(studio.renderFps >= 50 ? BroadcastTheme.green : BroadcastTheme.amber)
+                }
                 Spacer()
                 Toggle("", isOn: Binding(
                     get: { studio.uniforms.spanEnabled != 0 },
@@ -652,6 +779,14 @@ struct ContentView: View {
                 .labelsHidden()
                 .tint(BroadcastTheme.violet)
             }
+
+            // 60p SPAN Pacing Mode (Auto 60p / Smart Motion-Adaptive 60p / Force Dual 60p)
+            Picker("SPAN Pacing", selection: $studio.spanRateMode) {
+                ForEach(SpanRateMode.allCases) { m in
+                    Text(m.shortLabel).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
 
             // 4 One-Tap Live Look Presets
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -738,6 +873,12 @@ struct ContentView: View {
             Text("IKEGAMI ITC-730A CCU")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundColor(BroadcastTheme.cyan)
+            Toggle("Broadcast Overscan Crop (Trim VBI/Blanking)", isOn: Binding(
+                get: { studio.uniforms.overscanCrop != 0 },
+                set: { studio.uniforms.overscanCrop = $0 ? 1 : 0 }
+            ))
+            .font(.system(size: 12, weight: .medium))
+            .tint(BroadcastTheme.cyan)
             broadcastSlider("Contour Detail (DTL)", value: $studio.uniforms.ikegamiDtl, range: 0...1.2, pct: true, tint: BroadcastTheme.cyan)
             broadcastSlider("2D Chroma Deblock", value: $studio.uniforms.chromaDeblock, range: 0...1, pct: true, tint: BroadcastTheme.cyan)
             broadcastSlider("3×3 Broadcast Matrix", value: $studio.uniforms.ikegamiMatrix, range: 0...1, pct: true, tint: BroadcastTheme.cyan)

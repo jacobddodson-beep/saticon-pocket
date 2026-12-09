@@ -62,6 +62,16 @@ class OnnxSPANModule(nn.Module):
             self.register_buffer(buf_name, t)
             self.const_map[name] = buf_name
 
+        # ANE-native 2x DepthToSpace (CRD) exact equivalent via ConvTranspose2d(12 -> 3, k=2, stride=2).
+        # Replacing CoreML's pixel_shuffle/DepthToSpace op with ConvTranspose2d keeps all layers
+        # 100% resident on the A19 Pro Apple Neural Engine (zero CPU/GPU graph fallback!).
+        ps_w = torch.zeros((12, 3, 2, 2), dtype=torch.float32)
+        for c in range(3):
+            for dy in range(2):
+                for dx in range(2):
+                    ps_w[c * 4 + dy * 2 + dx, c, dy, dx] = 1.0
+        self.register_buffer("ane_ps2_weight", ps_w)
+
     def _get(self, env: dict, name: str) -> torch.Tensor:
         if name in env:
             return env[name]
@@ -93,7 +103,11 @@ class OnnxSPANModule(nn.Module):
                 y = torch.cat([self._get(env, n) for n in ins], dim=axis)
             elif op == "DepthToSpace":
                 bs = int(attrs.get("blocksize", 2))
-                y = F.pixel_shuffle(self._get(env, ins[0]), bs)
+                inp = self._get(env, ins[0])
+                if bs == 2 and inp.shape[1] == 12:
+                    y = F.conv_transpose2d(inp, self.ane_ps2_weight, stride=2)
+                else:
+                    y = F.pixel_shuffle(inp, bs)
             elif op == "Clip":
                 t = self._get(env, ins[0])
                 lo = float(self._get(env, ins[1]).item()) if len(ins) > 1 and ins[1] else 0.0

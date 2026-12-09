@@ -35,6 +35,7 @@ struct SaticonUniforms {
     // CoreML A19 Pro ANE 2xLiveActionV1_SPAN + Real Tube Grain
     int   spanEnabled;     // 1 = enabled, 0 = off
     int   hasSpanTex;      // 1 when CoreML SPAN texture is bound this frame
+    int   spanReusedField; // 1 when Field 1 reuses Field 0's SPAN with motion-adaptive mask
     float spanBlend;       // 0.65 (0.0..1.0)
     float realGrain;       // 1.20 (0.0..1.5 — restores original Saticon high-pass grain)
     float microGrain;      // 0.55 (0.0..1.0 — animated horizontally-correlated preamp grain)
@@ -48,6 +49,7 @@ struct SaticonUniforms {
     float gradeSat;        // 0.0 .. 2.0
     float lutStrength;     // 0.0 .. 1.0
     float lutSize;         // e.g. 33.0
+    int   overscanCrop;    // 1 = clean 2% Broadcast NTSC Overscan Crop (trims VBI + blanking)
     int   outWidth;        // 1440 or 1920 (pillarbox)
     int   outHeight;       // 1080
 };
@@ -442,11 +444,12 @@ inline float gaussPx(uint2 px, uint frame) {
 }
 
 kernel void pass4_upscale_grade(
-    texture2d<float, access::read>   progIn   [[texture(0)]],
-    texture3d<float, access::sample> lutTex   [[texture(1)]],
-    texture2d<float, access::sample> spanTex  [[texture(2)]],
-    texture2d<float, access::write>  outBGRA  [[texture(3)]],
-    constant SaticonUniforms& u               [[buffer(0)]],
+    texture2d<float, access::read>   progIn     [[texture(0)]],
+    texture3d<float, access::sample> lutTex     [[texture(1)]],
+    texture2d<float, access::sample> spanTex    [[texture(2)]],
+    texture2d<float, access::write>  outBGRA    [[texture(3)]],
+    texture2d<float, access::read>   prevProgIn [[texture(4)]],
+    constant SaticonUniforms& u                 [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
     if (int(gid.x) >= u.outWidth || int(gid.y) >= u.outHeight) return;
@@ -461,6 +464,11 @@ kernel void pass4_upscale_grade(
 
     float2 activeUV = float2((float(gx) + 0.5f) / float(activeW),
                              (float(gid.y) + 0.5f) / float(u.outHeight));
+    if (u.overscanCrop != 0) {
+        // Trim 1.8% L/R analog blanking & 1.6% T/B VBI lines (Sony BVM calibrated framing)
+        activeUV.x = mix(0.018f, 0.982f, activeUV.x);
+        activeUV.y = mix(0.016f, 0.984f, activeUV.y);
+    }
 
     float srcX = activeUV.x * float(IN_W) - 0.5f;
     float srcY = activeUV.y * float(IN_H) - 0.5f;
@@ -497,65 +505,80 @@ kernel void pass4_upscale_grade(
 
     // 2. CoreML A19 Pro ANE 2xLiveActionV1_SPAN Blend + Real Saticon Tube Grain Transfer!
     if (u.bypass == 0 && u.hasSpanTex != 0 && u.spanEnabled != 0 && u.spanBlend > 0.001f) {
-        constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
-        // Horizontal is exact 1:1 (1440), vertical uses sharp 4-tap Catmull-Rom (960 -> 1080)
-        float py = activeUV.y * SPAN_SIZE.y - 0.5f;
-        float fyS = fract(py);
-        float baseY = (floor(py) + 0.5f) * SPAN_INV.y;
-        float4 wyS = catmullWeights(fyS);
-        float3 spanRgb = float3(0.0f);
-        for (int j = -1; j <= 2; ++j) {
-            float sy = clamp(baseY + float(j) * SPAN_INV.y, 0.5f * SPAN_INV.y, 1.0f - 0.5f * SPAN_INV.y);
-            spanRgb += spanTex.sample(linSamp, float2(activeUV.x, sy)).rgb * wyS[j + 1];
-        }
-        spanRgb = clamp(spanRgb, 0.0f, 1.0f);
+        int cx = clamp(int(round(srcX)), 0, IN_W - 1);
+        int cy = clamp(int(round(srcY)), 0, IN_H - 1);
 
-        rgb = mix(rgb, spanRgb, u.spanBlend);
-
-        float deltaY = 0.0f;
-        // Real Saticon high-pass luma grain transfer (restores physical tube noise stripped by SPAN!)
-        if (u.realGrain > 0.001f) {
-            int cx = clamp(int(round(srcX)), 0, IN_W - 1);
-            int cy = clamp(int(round(srcY)), 0, IN_H - 1);
-            float yoC = (progIn.read(uint2(cx, cy)).r - 16.0f) / 219.0f;
-            float yoB = 0.25f * (
-                (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
-                (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
-                (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f) +
-                (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f)
-            ) / 219.0f;
-            float yoHF = yoC - yoB;
-
-            float2 h = float2(0.75f / float(IN_W), 0.75f / float(IN_H));
-            float ysC = dot(spanRgb, LUMA_W);
-            float ysB = 0.25f * (
-                dot(spanTex.sample(linSamp, activeUV + float2( h.x,  h.y)).rgb, LUMA_W) +
-                dot(spanTex.sample(linSamp, activeUV + float2(-h.x,  h.y)).rgb, LUMA_W) +
-                dot(spanTex.sample(linSamp, activeUV + float2( h.x, -h.y)).rgb, LUMA_W) +
-                dot(spanTex.sample(linSamp, activeUV + float2(-h.x, -h.y)).rgb, LUMA_W)
-            );
-            float ysHF = ysC - ysB;
-
-            float grainLost = clamp(yoHF - 0.35f * ysHF, -0.045f, 0.045f);
-            deltaY += grainLost * u.realGrain * u.spanBlend;
+        float effSpanBlend = u.spanBlend;
+        if (u.spanReusedField != 0) {
+            // Field 1 smart-reusing Field 0's SPAN: fade SPAN smoothly on fast-moving edges
+            // so static/slow details stay 100% SPAN-sharp while fast motion stays pure 59.94p!
+            float yDiff = fabs(progIn.read(uint2(cx, cy)).r - prevProgIn.read(uint2(cx, cy)).r);
+            int cxL = clamp(cx - 1, 0, IN_W - 1);
+            int cxR = clamp(cx + 1, 0, IN_W - 1);
+            yDiff = max(yDiff, fabs(progIn.read(uint2(cxL, cy)).r - prevProgIn.read(uint2(cxL, cy)).r));
+            yDiff = max(yDiff, fabs(progIn.read(uint2(cxR, cy)).r - prevProgIn.read(uint2(cxR, cy)).r));
+            effSpanBlend *= (1.0f - smoothstep(5.0f, 14.0f, yDiff));
         }
 
-        // Animated horizontally-correlated broadcast Saticon preamp micro-grain
-        if (u.microGrain > 0.001f) {
-            uint2 px = gid;
-            uint2 pxL = uint2(px.x > 0u ? px.x - 1u : 0u, px.y);
-            uint2 pxR = uint2(px.x + 1u, px.y);
-            float nH = (0.22f * gaussPx(pxL, u.frameIndex)
-                      + 0.56f * gaussPx(px,  u.frameIndex)
-                      + 0.22f * gaussPx(pxR, u.frameIndex)) * 1.56f;
-            float yL = dot(rgb, LUMA_W);
-            float midW = 0.55f + 0.90f * (1.0f - 2.0f * fabs(yL - 0.5f));
-            float endT = smoothstep(0.02f, 0.08f, yL) * (1.0f - smoothstep(0.92f, 0.98f, yL));
-            float sigma = u.microGrain * 0.036f * u.spanBlend;
-            deltaY += nH * sigma * midW * endT;
-        }
+        if (effSpanBlend > 0.001f) {
+            constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+            // Horizontal is exact 1:1 (1440), vertical uses sharp 4-tap Catmull-Rom (960 -> 1080)
+            float py = activeUV.y * SPAN_SIZE.y - 0.5f;
+            float fyS = fract(py);
+            float baseY = (floor(py) + 0.5f) * SPAN_INV.y;
+            float4 wyS = catmullWeights(fyS);
+            float3 spanRgb = float3(0.0f);
+            for (int j = -1; j <= 2; ++j) {
+                float sy = clamp(baseY + float(j) * SPAN_INV.y, 0.5f * SPAN_INV.y, 1.0f - 0.5f * SPAN_INV.y);
+                spanRgb += spanTex.sample(linSamp, float2(activeUV.x, sy)).rgb * wyS[j + 1];
+            }
+            spanRgb = clamp(spanRgb, 0.0f, 1.0f);
 
-        rgb = clamp(rgb + float3(deltaY), 0.0f, 1.0f);
+            rgb = mix(rgb, spanRgb, effSpanBlend);
+
+            float deltaY = 0.0f;
+            // Real Saticon high-pass luma grain transfer (restores physical tube noise stripped by SPAN!)
+            if (u.realGrain > 0.001f) {
+                float yoC = (progIn.read(uint2(cx, cy)).r - 16.0f) / 219.0f;
+                float yoB = 0.25f * (
+                    (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                    (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                    (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f) +
+                    (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f)
+                ) / 219.0f;
+                float yoHF = yoC - yoB;
+
+                float2 h = float2(0.75f / float(IN_W), 0.75f / float(IN_H));
+                float ysC = dot(spanRgb, LUMA_W);
+                float ysB = 0.25f * (
+                    dot(spanTex.sample(linSamp, activeUV + float2( h.x,  h.y)).rgb, LUMA_W) +
+                    dot(spanTex.sample(linSamp, activeUV + float2(-h.x,  h.y)).rgb, LUMA_W) +
+                    dot(spanTex.sample(linSamp, activeUV + float2( h.x, -h.y)).rgb, LUMA_W) +
+                    dot(spanTex.sample(linSamp, activeUV + float2(-h.x, -h.y)).rgb, LUMA_W)
+                );
+                float ysHF = ysC - ysB;
+
+                float grainLost = clamp(yoHF - 0.35f * ysHF, -0.045f, 0.045f);
+                deltaY += grainLost * u.realGrain * effSpanBlend;
+            }
+
+            // Animated horizontally-correlated broadcast Saticon preamp micro-grain
+            if (u.microGrain > 0.001f) {
+                uint2 px = gid;
+                uint2 pxL = uint2(px.x > 0u ? px.x - 1u : 0u, px.y);
+                uint2 pxR = uint2(px.x + 1u, px.y);
+                float nH = (0.22f * gaussPx(pxL, u.frameIndex)
+                          + 0.56f * gaussPx(px,  u.frameIndex)
+                          + 0.22f * gaussPx(pxR, u.frameIndex)) * 1.56f;
+                float yL = dot(rgb, LUMA_W);
+                float midW = 0.55f + 0.90f * (1.0f - 2.0f * fabs(yL - 0.5f));
+                float endT = smoothstep(0.02f, 0.08f, yL) * (1.0f - smoothstep(0.92f, 0.98f, yL));
+                float sigma = u.microGrain * 0.036f * effSpanBlend;
+                deltaY += nH * sigma * midW * endT;
+            }
+
+            rgb = clamp(rgb + float3(deltaY), 0.0f, 1.0f);
+        }
     }
 
     // 3. Ikegami ITC-730A 3x3 Broadcast Linear Color Matrix

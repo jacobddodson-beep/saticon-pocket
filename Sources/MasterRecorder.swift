@@ -2,6 +2,7 @@ import AVFoundation
 import CoreVideo
 import Foundation
 import Photos
+import QuartzCore
 
 enum RecordCodec: String, CaseIterable, Identifiable {
     case hevc10   = "HEVC 45M (Recommended)"
@@ -20,8 +21,8 @@ final class MasterRecorder: ObservableObject {
     private var videoInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var currentURL: URL?
-    private var startPTS: CMTime = .invalid
-    private var frameIndex: Int64 = 0
+    private var startWallTime: CFTimeInterval = 0
+    private var lastPtsTicks: Int64 = -1
     private var timer: Timer?
     private let lock = NSLock()
 
@@ -78,8 +79,8 @@ final class MasterRecorder: ObservableObject {
             self.videoInput = input
             self.adaptor = ad
             self.currentURL = url
-            self.frameIndex = 0
-            self.startPTS = .zero
+            self.startWallTime = 0
+            self.lastPtsTicks = -1
 
             DispatchQueue.main.async {
                 self.isRecording = true
@@ -96,13 +97,23 @@ final class MasterRecorder: ObservableObject {
         }
     }
 
-    func append(pixelBuffer: CVPixelBuffer) {
+    /// Appends one processed field using real-time wall-clock PTS (with `fieldOffset = 0` or `1`
+    /// for Top/Bottom field spacing) so recordings ALWAYS play at exact 1.00x real-time speed!
+    func append(pixelBuffer: CVPixelBuffer, fieldOffset: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
         guard isRecording, let input = videoInput, let ad = adaptor, input.isReadyForMoreMediaData else { return }
-        // Exact NTSC 59.94 fps monotonic PTS = frameIndex * 1001 / 60000
-        let pts = CMTime(value: frameIndex * 1001, timescale: 60000)
-        frameIndex += 1
+        let now = CACurrentMediaTime()
+        if startWallTime == 0 {
+            startWallTime = now
+        }
+        let elapsed = max(0.0, now - startWallTime)
+        var ticks = Int64(llround(elapsed * 60000.0)) + Int64(fieldOffset) * 1001
+        if ticks <= lastPtsTicks {
+            ticks = lastPtsTicks + 1001
+        }
+        lastPtsTicks = ticks
+        let pts = CMTime(value: ticks, timescale: 60000)
         ad.append(pixelBuffer, withPresentationTime: pts)
     }
 

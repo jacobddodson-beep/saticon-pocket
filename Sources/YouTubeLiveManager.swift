@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import QuartzCore
 import VideoToolbox
 #if canImport(HaishinKit)
 import HaishinKit
@@ -18,7 +19,8 @@ final class YouTubeLiveManager: ObservableObject {
     @Published var bitrateMbps: Double = 9.0
     @Published var includeMicAudio: Bool = true
 
-    private var frameIndex: Int64 = 0
+    private var startWallTime: CFTimeInterval = 0
+    private var lastPtsTicks: Int64 = -1
     private let lock = NSLock()
     #if canImport(HaishinKit)
     private var connection: RTMPConnection?
@@ -58,7 +60,8 @@ final class YouTubeLiveManager: ObservableObject {
         lock.lock()
         self.connection = conn
         self.stream = st
-        self.frameIndex = 0
+        self.startWallTime = 0
+        self.lastPtsTicks = -1
         self.isStreaming = true
         lock.unlock()
 
@@ -70,7 +73,7 @@ final class YouTubeLiveManager: ObservableObject {
         #endif
     }
 
-    func append(pixelBuffer: CVPixelBuffer) {
+    func append(pixelBuffer: CVPixelBuffer, fieldOffset: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
         guard isStreaming else { return }
@@ -81,9 +84,18 @@ final class YouTubeLiveManager: ObservableObject {
             allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &fmtDesc
         ) == noErr, let desc = fmtDesc else { return }
 
-        let pts = CMTime(value: frameIndex * 1001, timescale: 60000)
+        let now = CACurrentMediaTime()
+        if startWallTime == 0 {
+            startWallTime = now
+        }
+        let elapsed = max(0.0, now - startWallTime)
+        var ticks = Int64(llround(elapsed * 60000.0)) + Int64(fieldOffset) * 1001
+        if ticks <= lastPtsTicks {
+            ticks = lastPtsTicks + 1001
+        }
+        lastPtsTicks = ticks
+        let pts = CMTime(value: ticks, timescale: 60000)
         let dur = CMTime(value: 1001, timescale: 60000)
-        frameIndex += 1
         var timing = CMSampleTimingInfo(duration: dur, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
         var sb: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(

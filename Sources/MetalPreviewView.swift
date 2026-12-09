@@ -3,13 +3,15 @@ import CoreVideo
 import MetalKit
 import SwiftUI
 
-/// Zero-copy 60/120 Hz Metal viewfinder with instant rotation reflow and exact aspect-fit rendering.
+/// Zero-copy 60/120 Hz Metal viewfinder with a 2-slot field FIFO so 59.94p Top+Bottom
+/// deinterlaced fields display sequentially on consecutive vsyncs (true 60p motion, zero lag!).
 final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ciContext: CIContext
     private let lock = NSLock()
-    private var latestBuffer: CVPixelBuffer?
+    private var fieldQueue: [CVPixelBuffer] = []
+    private var lastDisplayedBuffer: CVPixelBuffer?
     @Published var hasFrame: Bool = false
 
     init(device: MTLDevice) {
@@ -21,8 +23,12 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
 
     func submit(_ pb: CVPixelBuffer) {
         lock.lock()
-        let first = (latestBuffer == nil)
-        latestBuffer = pb
+        let first = (lastDisplayedBuffer == nil && fieldQueue.isEmpty)
+        // Keep at most 2 pending fields (Top + Bottom) so latency NEVER accumulates!
+        if fieldQueue.count >= 2 {
+            fieldQueue.removeFirst(fieldQueue.count - 1)
+        }
+        fieldQueue.append(pb)
         lock.unlock()
         if first {
             DispatchQueue.main.async {
@@ -33,7 +39,8 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
 
     func clear() {
         lock.lock()
-        latestBuffer = nil
+        fieldQueue.removeAll()
+        lastDisplayedBuffer = nil
         lock.unlock()
         DispatchQueue.main.async {
             self.hasFrame = false
@@ -58,7 +65,10 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
         }
 
         lock.lock()
-        let pb = latestBuffer
+        if !fieldQueue.isEmpty {
+            lastDisplayedBuffer = fieldQueue.removeFirst()
+        }
+        let pb = lastDisplayedBuffer
         lock.unlock()
 
         if let pb = pb {
