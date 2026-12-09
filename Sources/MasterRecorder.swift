@@ -243,7 +243,7 @@ final class MasterRecorder: ObservableObject {
             dataBuffer: nil,
             dataReady: false,
             makeDataReadyCallback: nil,
-            makeDataReadyRefcon: nil,
+            refcon: nil,
             formatDescription: desc,
             sampleCount: frameCount,
             sampleTimingEntryCount: 1,
