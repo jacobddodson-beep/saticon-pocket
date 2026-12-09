@@ -24,8 +24,8 @@ targets:
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.saticon.pocket
-        MARKETING_VERSION: "1.4.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.5.0"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.9"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/SaticonPocket-Bridging-Header.h
         ENABLE_BITCODE: NO

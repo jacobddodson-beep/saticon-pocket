@@ -650,12 +650,12 @@ kernel void pass4_upscale_grade(
 // inside a viridian-botanical CRT workstation frame for YouTube Live & Photos!
 // ============================================================================
 struct OSCompositorUniforms {
-    int   mode;          // 1 = OS Desk (Browser Main + Tube PiP), 2 = Split 50/50
+    int   mode;          // 1 = TUBE+BLADE (Saticon 62% Hero + Vertical Web Blade), 2 = WEB+PIP (Web 64% + Tube 33%), 3 = SPLIT 50/50
     float crtScanlines;  // 0.0 .. 1.0 subtle CRT phosphor scanline depth
     int   hasBrowserTex; // 1 when WKWebView snapshot texture is populated
-    int   isRecording;   // 1 draws crisp live tally pip on the broadcast frame
-    uint  frameIndex;    // monotonic frame counter for subtle live optical grain
-    int   outWidth;      // 1440 or 1920
+    int   isRecording;   // 1 draws crisp live tally border on tube frame
+    uint  frameIndex;    // monotonic 59.94p frame counter for living breeze, motes & grain
+    int   outWidth;      // 1920
     int   outHeight;     // 1080
     int   browserW;      // aspect-correct browser capture width
     int   browserH;      // aspect-correct browser capture height
@@ -683,23 +683,37 @@ kernel void pass5_os_compositor(
     float2 px = float2(gid) + 0.5f;
     float2 sz = float2(float(c.outWidth), float(c.outHeight));
     float2 uv = px / sz;
+    float tSec = float(c.frameIndex) / 59.94f;
 
-    // 1. Viridian-Botanical 2002 Twilight Backdrop + Diagonal Prism Light-Shards + Halftone Dots + Grain
-    float glowL = pow(clamp(1.0f - length((uv - float2(0.10f, 0.25f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
-    float glowR = pow(clamp(1.0f - length((uv - float2(0.90f, 0.72f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
-    float3 bg = float3(0.022f, 0.075f, 0.075f)
-              + float3(0.045f, 0.145f, 0.115f) * (0.75f * glowL + 0.85f * glowR);
+    // 1. Living Viridian-Botanical 2002 Twilight Backdrop + Drifting Light-Shafts + Rising Motes + Optical Grain
+    float drift = sin(tSec * 0.22f) * 0.025f;
+    float glowL = pow(clamp(1.0f - length((uv - float2(0.08f + drift, 0.26f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
+    float glowR = pow(clamp(1.0f - length((uv - float2(0.92f - drift, 0.72f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
+    float3 bg = float3(0.020f, 0.072f, 0.072f)
+              + float3(0.048f, 0.155f, 0.122f) * (0.78f * glowL + 0.88f * glowR);
 
-    // Translucent diagonal celadon shafts
-    float diag1 = uv.x + uv.y * 0.34f;
-    if ((diag1 > 0.06f && diag1 < 0.22f) || (diag1 > 0.84f && diag1 < 1.02f)) {
-        bg += float3(0.045f, 0.090f, 0.076f) * (1.0f - uv.y * 0.65f);
+    // Gently breathing diagonal celadon sun-mist prism shafts
+    float diag1 = uv.x + uv.y * 0.34f - drift * 1.4f;
+    float breathe = 0.85f + 0.15f * sin(tSec * 0.45f);
+    if ((diag1 > 0.05f && diag1 < 0.21f) || (diag1 > 0.82f && diag1 < 1.00f)) {
+        bg += float3(0.048f, 0.096f, 0.080f) * breathe * (1.0f - uv.y * 0.62f);
     }
 
     // Subtle halftone dot-matrix pattern
     float2 cell = fmod(px, 24.0f);
     if (cell.x < 2.0f && cell.y < 2.0f) {
-        bg += float3(0.030f, 0.065f, 0.055f);
+        bg += float3(0.028f, 0.062f, 0.052f);
+    }
+
+    // 8 softly rising luminous dust/pollen motes in the background conservatory space
+    for (int m = 0; m < 8; ++m) {
+        float mf = float(m);
+        float mx = fract(0.09f + mf * 0.137f + sin(tSec * (0.14f + mf * 0.02f) + mf * 2.1f) * 0.025f);
+        float my = fract(1.0f - fract(0.11f * mf + tSec * (0.012f + 0.002f * mf)));
+        float dMote = length((uv - float2(mx, my)) * float2(sz.x / sz.y, 1.0f));
+        float glowM = exp(-dMote * dMote * 9500.0f) * (0.55f + 0.45f * sin(tSec * 1.3f + mf * 1.7f));
+        float3 mCol = (m & 1) == 0 ? float3(0.65f, 0.98f, 0.85f) : float3(0.95f, 0.72f, 0.40f);
+        bg += mCol * glowM * 0.42f;
     }
 
     // Fine top & bottom architectural drafting hairlines + micro-ruler ticks
@@ -710,17 +724,20 @@ kernel void pass5_os_compositor(
         bg = mix(bg, float3(0.75f, 0.92f, 0.85f), 0.32f);
     }
 
-    // Tactile optical film grain
-    float n = gaussPx(gid, c.frameIndex & 3u) * 0.012f;
+    // Tactile living optical film grain (~10 Hz subtle organic print shimmer)
+    float n = gaussPx(gid, (c.frameIndex / 6u) & 31u) * 0.012f;
     float3 col = clamp(bg + float3(n), 0.0f, 1.0f);
 
     float3 copper = float3(0.941f, 0.698f, 0.361f);
     float3 jade   = float3(0.447f, 0.949f, 0.737f);
     float3 tally  = float3(1.000f, 0.322f, 0.345f);
 
-    // 2. Compute Layout Rectangles (Mode 1 = OS Desk: Browser 65% + Saticon 4:3 PiP 30%; Mode 2 = Split 50/50)
-    float margin = sz.x * 0.025f;
-    float gap    = sz.x * 0.020f;
+    // 2. Compute Layout Rectangles
+    //    Mode 1 (TUBE + BLADE — DEFAULT HERO!): Huge 63% 4:3 Saticon on Left + Tall 34% Mobile-Native Web Blade on Right!
+    //    Mode 2 (WEB + PIP): Large 63% Web Browser on Left + Floating 34% 4:3 Saticon PiP on Right
+    //    Mode 3 (SPLIT 50/50): Equal 50/50 Saticon + Browser
+    float margin = sz.x * 0.022f;
+    float gap    = sz.x * 0.018f;
     float topPad = 42.0f;
     float botPad = 42.0f;
     float usableH = sz.y - topPad - botPad;
@@ -729,39 +746,45 @@ kernel void pass5_os_compositor(
     float4 webRect;
     float4 tubeRect;
 
-    if (c.mode == 2) {
-        // SPLIT 50/50: Saticon 4:3 on Left, In-Universe Browser on Right
+    if (c.mode == 3) {
+        // SPLIT 50/50
         float halfW = usableW * 0.50f;
         float tW = halfW;
         float tH = tW * 0.75f;
         if (tH > usableH) { tH = usableH; tW = tH * (4.0f / 3.0f); }
         tubeRect = float4(margin + (halfW - tW) * 0.5f, topPad + (usableH - tH) * 0.5f, tW, tH);
         webRect  = float4(margin + halfW + gap, topPad, halfW, usableH);
-    } else {
-        // OS DESK: Large In-Universe Browser on Left (65%), Floating 4:3 Saticon Tube Window on Right (35%)
-        float leftW  = usableW * 0.64f;
-        float rightW = usableW * 0.36f;
+    } else if (c.mode == 2) {
+        // WEB + PIP (Web Focus)
+        float leftW  = usableW * 0.63f;
+        float rightW = usableW * 0.37f;
         webRect = float4(margin, topPad, leftW, usableH);
-
         float tW = rightW;
         float tH = tW * 0.75f;
         if (tH > usableH * 0.68f) { tH = usableH * 0.68f; tW = tH * (4.0f / 3.0f); }
         tubeRect = float4(margin + leftW + gap + (rightW - tW) * 0.5f, topPad + (usableH - tH) * 0.22f, tW, tH);
+    } else {
+        // Mode 1: TUBE + BLADE (SATICON HERO! Huge ~1190x892 4:3 tube on Left + Tall 630x996 vertical mobile web blade on Right!)
+        float leftW  = usableW * 0.64f;
+        float rightW = usableW * 0.36f;
+        float tW = leftW;
+        float tH = tW * 0.75f;
+        if (tH > usableH) { tH = usableH; tW = tH * (4.0f / 3.0f); }
+        tubeRect = float4(margin + (leftW - tW) * 0.5f, topPad + (usableH - tH) * 0.5f, tW, tH);
+        webRect  = float4(margin + leftW + gap, topPad, rightW, usableH);
     }
 
-    // 3. Draw In-Universe Browser Window (with 24px frosted title bar + hairline copper frame!)
+    // 3. Draw In-Universe Browser Terminal Blade (with 26px frosted scanline header + copper frame!)
     float hdrH = 26.0f;
     float4 webOuter = webRect;
     float4 webBody  = float4(webRect.x, webRect.y + hdrH, webRect.z, max(1.0f, webRect.w - hdrH));
 
     if (inRect(px, webOuter)) {
         if (px.y < webRect.y + hdrH) {
-            // Micro-scanline copper-accented terminal header
             float scan = (fmod(px.y, 4.0f) < 1.5f) ? 0.04f : 0.0f;
             col = float3(0.065f, 0.165f, 0.155f) + float3(scan);
             if (px.x < webRect.x + 8.0f) col = jade;
         } else if (c.hasBrowserTex != 0 && c.browserW > 4 && c.browserH > 4) {
-            // Aspect-fit live WKWebView inside webBody without distortion!
             float2 bUV = (px - webBody.xy) / webBody.zw;
             float srcAsp = float(c.browserW) / float(c.browserH);
             float dstAsp = webBody.z / webBody.w;
@@ -779,17 +802,17 @@ kernel void pass5_os_compositor(
             if (insideContent) {
                 col = browserTex.sample(linSamp, clamp(sampleUV, float2(0.001f), float2(0.999f))).rgb;
             } else {
-                col = float3(0.03f, 0.07f, 0.07f);
+                col = float3(0.025f, 0.068f, 0.068f);
             }
         } else {
-            col = float3(0.03f, 0.08f, 0.08f);
+            col = float3(0.025f, 0.075f, 0.075f);
         }
     }
     if (onRectBorder(px, webOuter, 1.5f) || (inRect(px, webOuter) && fabs(px.y - (webRect.y + hdrH)) < 1.0f)) {
         col = copper;
     }
 
-    // 4. Draw Live 59.94p 1983 Saticon Tube Window (exact 4:3 + corner brackets!)
+    // 4. Draw Live 59.94p 1983 Saticon Tube Window (exact 4:3 + crisp copper/tally frame!)
     if (inRect(px, tubeRect)) {
         float2 tUV = (px - tubeRect.xy) / tubeRect.zw;
         col = tubeTex.sample(linSamp, clamp(tUV, float2(0.001f), float2(0.999f))).rgb;
@@ -802,9 +825,9 @@ kernel void pass5_os_compositor(
     // 5. Optional Subtle Vintage CRT Phosphor Scanlines + Gentle Edge Vignette across the Broadcast Frame!
     if (c.crtScanlines > 0.001f) {
         float scanWave = 0.5f + 0.5f * sin(px.y * 3.14159265f);
-        float scanMul = 1.0f - c.crtScanlines * 0.16f * (1.0f - scanWave);
+        float scanMul = 1.0f - c.crtScanlines * 0.15f * (1.0f - scanWave);
         float2 vc = (uv - 0.5f) * 2.0f;
-        float vig = 1.0f - c.crtScanlines * 0.14f * dot(vc, vc);
+        float vig = 1.0f - c.crtScanlines * 0.13f * dot(vc, vc);
         col = clamp(col * scanMul * vig, 0.0f, 1.0f);
     }
 

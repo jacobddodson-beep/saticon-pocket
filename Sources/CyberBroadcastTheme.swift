@@ -30,7 +30,37 @@ enum CyberTheme {
     static let inkDim      = Color(red: 0.596, green: 0.761, blue: 0.706) // #98C2B4
 }
 
-/// The 6 categorical modules along the luminous diamond spine.
+/// Two operating modes for the luminous diamond spine:
+///  - `.rig`: Full Camera Engineering Console (SIG / ANE / CLR / VRD / REC / NET)
+///  - `.live`: In-Universe Live Broadcast OS (TUBE / WEB1 / WEB2 / CHAT / LOG / CAM sub-diamonds!)
+enum SpineMode: Int {
+    case rig  = 0
+    case live = 1
+}
+
+/// Content & browsing destinations along the diamond spine when in LIVE OS mode.
+enum LiveDeskTab: String, CaseIterable, Identifiable {
+    case tube = "TUBE"
+    case web1 = "WEB1"
+    case web2 = "WEB2"
+    case chat = "CHAT"
+    case log  = "LOG"
+    case cam  = "CAM"
+
+    var id: String { rawValue }
+    var indexCode: String {
+        switch self {
+        case .tube: return "01"
+        case .web1: return "02"
+        case .web2: return "03"
+        case .chat: return "04"
+        case .log:  return "05"
+        case .cam:  return "◇"
+        }
+    }
+}
+
+/// The 5 camera engineering modules (also shown as private sub-diamonds under ◇ CAM in LIVE OS mode!)
 enum RigModule: String, CaseIterable, Identifiable {
     case signal  = "SIG"
     case neural  = "ANE"
@@ -40,6 +70,10 @@ enum RigModule: String, CaseIterable, Identifiable {
     case net     = "NET"
 
     var id: String { rawValue }
+
+    static var cameraOnlyCases: [RigModule] {
+        [.signal, .neural, .color, .silicon, .cast]
+    }
 
     var indexCode: String {
         switch self {
@@ -468,20 +502,27 @@ enum OpticalGrainCache {
 }
 
 // ============================================================================
-// VIRIDIAN-BOTANICAL ATMOSPHERE BACKDROP
-// Luminous emerald-celadon light-shafts, procedural Japanese fern & ginkgo
-// silhouettes, halftone dot-matrix, diagonal micro-weave, orbital drafting
-// rings, giant whispered '83', bottom ruler ticks, and optical film grain!
+// LIVING VIRIDIAN-BOTANICAL ATMOSPHERE BACKDROP
+// Gently swaying Japanese fern fronds & veined ginkgo leaves, drifting celadon
+// sunbeams, 14 rising luminous dust motes, halftone dot-matrix, diagonal
+// micro-weave, orbital drafting rings, bottom ruler ticks, and living grain!
 // ============================================================================
 struct BotanicalAtmosphereView: View {
     let isLive: Bool
 
     var body: some View {
-        ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isLive)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let drift = isLive ? CGFloat(sin(t * 0.18) * 10.0) : 0.0
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let drift = CGFloat(sin(t * 0.22) * 12.0)
+            let breezeA = sin(t * 0.55) * 3.8 + sin(t * 1.15) * 1.4
+            let breezeB = sin(t * 0.48 + 1.9) * 3.6 + sin(t * 1.05 + 0.7) * 1.3
+            let ginkgoTiltA = sin(t * 0.62 + 0.8) * 3.2
+            let ginkgoTiltB = sin(t * 0.52 + 2.4) * 3.0
+            let grainStep = Int(t * 8.0) & 7
+            let gx = CGFloat((grainStep * 37) % 128)
+            let gy = CGFloat((grainStep * 53) % 128)
 
+            ZStack {
                 Canvas { ctx, size in
                     let w = size.width
                     let h = size.height
@@ -500,26 +541,27 @@ struct BotanicalAtmosphereView: View {
                         )
                     )
 
-                    // Left & Right soft conservatory radial glow pools (keeps center dark behind feed!)
+                    // Left & Right soft breathing conservatory radial glow pools
+                    let breatheGlow = 0.88 + 0.12 * sin(t * 0.42)
                     let glowL = Path(ellipseIn: CGRect(x: -w * 0.15, y: -h * 0.10, width: w * 0.45, height: h * 0.85))
                     ctx.fill(glowL, with: .radialGradient(
-                        Gradient(colors: [CyberTheme.jade.opacity(0.18), .clear]),
-                        center: CGPoint(x: w * 0.07, y: h * 0.28),
+                        Gradient(colors: [CyberTheme.jade.opacity(0.18 * breatheGlow), .clear]),
+                        center: CGPoint(x: w * 0.07 + drift * 0.4, y: h * 0.28),
                         startRadius: 8, endRadius: max(w, h) * 0.36
                     ))
                     let glowR = Path(ellipseIn: CGRect(x: w * 0.68, y: h * 0.12, width: w * 0.48, height: h * 0.90))
                     ctx.fill(glowR, with: .radialGradient(
-                        Gradient(colors: [CyberTheme.celadon.opacity(0.19), .clear]),
-                        center: CGPoint(x: w * 0.92, y: h * 0.62),
+                        Gradient(colors: [CyberTheme.celadon.opacity(0.19 * breatheGlow), .clear]),
+                        center: CGPoint(x: w * 0.92 - drift * 0.4, y: h * 0.62),
                         startRadius: 8, endRadius: max(w, h) * 0.38
                     ))
 
-                    // 2. Translucent diagonal celadon & sun-mist prism shafts
+                    // 2. Slowly drifting diagonal celadon & sun-mist prism shafts
                     let shafts: [(CGFloat, CGFloat, CGFloat, Double)] = [
-                        (-0.07, 0.14, 0.16, 0.10),
-                        ( 0.06, 0.19, 0.11, 0.06),
-                        ( 0.72, 0.93, 0.18, 0.11),
-                        ( 0.85, 1.04, 0.12, 0.07)
+                        (-0.07, 0.14, 0.16, 0.10 * breatheGlow),
+                        ( 0.06, 0.19, 0.11, 0.06 * breatheGlow),
+                        ( 0.72, 0.93, 0.18, 0.11 * breatheGlow),
+                        ( 0.85, 1.04, 0.12, 0.07 * breatheGlow)
                     ]
                     for (x0f, x1f, sl, a) in shafts {
                         var p = Path()
@@ -567,19 +609,36 @@ struct BotanicalAtmosphereView: View {
                     }
                     ctx.stroke(weave, with: .color(CyberTheme.celadon.opacity(0.07)), lineWidth: 0.75)
 
-                    // 5. Procedural Japanese Fern Fronds & Veined Ginkgo Leaves in outer margins!
+                    // 5. Gently Swaying Japanese Fern Fronds & Veined Ginkgo Leaves!
                     if w > h {
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), angleDeg: -58, length: h * 0.70, leaflets: 9, curve: -0.26)
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), angleDeg: 132, length: h * 0.68, leaflets: 9, curve: 0.24)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.89, y: h * 0.86), scale: 48, angleDeg: -128)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.08, y: h * 0.13), scale: 38, angleDeg: 42)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), angleDeg: -58 + breezeA * 0.65, length: h * 0.70, leaflets: 9, curve: -0.26 + breezeA * 0.012)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), angleDeg: 132 + breezeB * 0.65, length: h * 0.68, leaflets: 9, curve: 0.24 + breezeB * 0.012)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.89, y: h * 0.86 + CGFloat(sin(t * 0.65)) * 2.2), scale: 48, angleDeg: -128 + ginkgoTiltA)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.08, y: h * 0.13 + CGFloat(cos(t * 0.58)) * 2.0), scale: 38, angleDeg: 42 + ginkgoTiltB)
                     } else {
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), angleDeg: -56, length: w * 0.78, leaflets: 9, curve: -0.22)
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), angleDeg: 144, length: w * 0.68, leaflets: 8, curve: 0.20)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.86, y: h * 0.93), scale: 46, angleDeg: -122)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), angleDeg: -56 + breezeA * 0.65, length: w * 0.78, leaflets: 9, curve: -0.22 + breezeA * 0.012)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), angleDeg: 144 + breezeB * 0.65, length: w * 0.68, leaflets: 8, curve: 0.20 + breezeB * 0.012)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.86, y: h * 0.93 + CGFloat(sin(t * 0.65)) * 2.2), scale: 46, angleDeg: -122 + ginkgoTiltA)
                     }
 
-                    // 6. Giant golden-ratio orbital drafting arcs
+                    // 6. 14 Whisper-Faint Luminous Rising Dust / Phosphor Motes (strictly in outer margins!)
+                    for m in 0..<14 {
+                        let mf = Double(m)
+                        let sideX: Double = (m % 2 == 0) ? (0.04 + (mf * 0.031).truncatingRemainder(dividingBy: 0.18))
+                                                         : (0.78 + (mf * 0.037).truncatingRemainder(dividingBy: 0.18))
+                        let mx = w * CGFloat(sideX) + CGFloat(sin(t * (0.28 + mf * 0.03) + mf * 1.9)) * 7.0
+                        let yPhase = (0.13 * mf + t * (0.014 + 0.002 * Double(m % 5))).truncatingRemainder(dividingBy: 1.0)
+                        let my = h * CGFloat(1.0 - yPhase)
+                        let pulse = 0.25 + 0.75 * (0.5 + 0.5 * sin(t * 1.2 + mf * 1.4))
+                        let rMote: CGFloat = (m % 3 == 0) ? 1.8 : 1.2
+                        let mCol = (m % 4 == 0) ? CyberTheme.copperGlow : CyberTheme.celadon
+                        ctx.fill(
+                            Path(ellipseIn: CGRect(x: mx - rMote, y: my - rMote, width: rMote * 2, height: rMote * 2)),
+                            with: .color(mCol.opacity(0.32 * pulse))
+                        )
+                    }
+
+                    // 7. Giant golden-ratio orbital drafting arcs
                     let arc1 = Path(ellipseIn: CGRect(x: -w * 0.22, y: -h * 0.45, width: w * 0.58, height: h * 1.60))
                     ctx.stroke(arc1, with: .color(CyberTheme.pearl.opacity(0.11)), lineWidth: 0.8)
                     let arc2 = Path(ellipseIn: CGRect(x: w * 0.64, y: -h * 0.18, width: w * 0.62, height: h * 1.56))
@@ -587,7 +646,7 @@ struct BotanicalAtmosphereView: View {
                     let arc3 = Path(ellipseIn: CGRect(x: w * 0.72, y: h * 0.04, width: w * 0.46, height: h * 1.12))
                     ctx.stroke(arc3, with: .color(CyberTheme.copper.opacity(0.12)), lineWidth: 0.8)
 
-                    // 7. Top & Bottom fine optical drafting hairlines + micro-tick scale + corner crosshairs (+)
+                    // 8. Top & Bottom fine optical drafting hairlines + micro-tick scale + corner crosshairs (+)
                     var frameLines = Path()
                     frameLines.move(to: CGPoint(x: 16, y: 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: 12))
                     frameLines.move(to: CGPoint(x: 16, y: h - 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: h - 12))
@@ -609,13 +668,15 @@ struct BotanicalAtmosphereView: View {
                     }
                     ctx.stroke(crosses, with: .color(CyberTheme.copper.opacity(0.55)), lineWidth: 0.85)
                 }
-            }
 
-            // 8. Tactile Fine Optical Paper / Film Grain Overlay (zero CPU per frame!)
-            Image(uiImage: OpticalGrainCache.tileImage)
-                .resizable(resizingMode: .tile)
-                .blendMode(.overlay)
-                .opacity(0.085)
+                // 9. Living Fine Optical Paper / Film Grain Overlay (~8 Hz subtle organic phase shimmer!)
+                Image(uiImage: OpticalGrainCache.tileImage)
+                    .resizable(resizingMode: .tile)
+                    .offset(x: -gx, y: -gy)
+                    .padding(-128)
+                    .blendMode(.overlay)
+                    .opacity(0.085)
+            }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -716,6 +777,7 @@ struct BotanicalAtmosphereView: View {
 
 // ============================================================================
 // KINETIC 360° SATICON DEFLECTION ASTROLABE + SEGMENTED PHOSPHOR PLUME
+// Counter-rotating outer degree ring + living electron-beam meridian arcs!
 // ============================================================================
 struct SaticonAstrolabeView: View {
     let isLive: Bool
@@ -723,37 +785,39 @@ struct SaticonAstrolabeView: View {
     let accent: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isLive && !isRecording)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = (isLive || isRecording) ? (t * 0.42) : 0.28
+            let phase = t * (isLive || isRecording ? 0.42 : 0.16)
+            let ringRot = -t * 0.055 // Glacial counter-rotation (~3.1 deg/sec!)
+            let plumePulse = 0.85 + 0.15 * sin(t * 1.1)
 
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
                 let r = min(size.width, size.height) * 0.38
 
-                // Outer 360° graduated degree ring (36 ticks!)
+                // Counter-rotating 360° graduated degree ring (36 ticks!)
                 let rOut = r * 1.18
                 ctx.stroke(Path(ellipseIn: CGRect(x: c.x - rOut, y: c.y - rOut, width: rOut * 2, height: rOut * 2)),
                            with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
                 for deg in stride(from: 0, to: 360, by: 10) {
-                    let rad = Double(deg) * .pi / 180.0
+                    let rad = Double(deg) * .pi / 180.0 + ringRot
                     let len: CGFloat = (deg % 30 == 0) ? 5.5 : 2.6
                     var tk = Path()
                     tk.move(to: CGPoint(x: c.x + CGFloat(cos(rad)) * rOut, y: c.y + CGFloat(sin(rad)) * rOut))
                     tk.addLine(to: CGPoint(x: c.x + CGFloat(cos(rad)) * (rOut + len), y: c.y + CGFloat(sin(rad)) * (rOut + len)))
-                    ctx.stroke(tk, with: .color(deg % 90 == 0 ? CyberTheme.copper.opacity(0.70) : CyberTheme.celadon.opacity(0.30)), lineWidth: 0.8)
+                    ctx.stroke(tk, with: .color(deg % 90 == 0 ? CyberTheme.copper.opacity(0.74) : CyberTheme.celadon.opacity(0.30)), lineWidth: 0.8)
                 }
 
-                // Segmented phosphor deflection plume arching on the left rim
+                // Gently breathing segmented phosphor deflection plume arching on left rim
                 let segs = 16
                 for i in 0..<segs {
                     let f = CGFloat(i) / CGFloat(segs - 1)
                     let arch = sin(f * .pi)
                     let yy = c.y - r * 1.05 + f * (r * 2.1)
-                    let sw = max(3.0, (0.15 + 0.78 * arch) * r * 0.46)
+                    let sw = max(3.0, (0.15 + 0.78 * arch) * r * 0.46 * CGFloat(plumePulse))
                     let xx = c.x - r * 0.96 - sw * 0.4 - 10 * (f - 0.5)
                     ctx.fill(Path(CGRect(x: xx, y: yy, width: sw, height: 1.8)),
-                             with: .color(CyberTheme.celadon.opacity(0.12 + 0.44 * Double(arch))))
+                             with: .color(CyberTheme.celadon.opacity((0.12 + 0.44 * Double(arch)) * plumePulse)))
                 }
 
                 // Copper precision tube ring + jade inner target
@@ -794,6 +858,71 @@ struct SaticonAstrolabeView: View {
                          with: .color(dotCol))
                 ctx.stroke(Path(ellipseIn: CGRect(x: c.x - dotR * 2.1, y: c.y - dotR * 2.1, width: dotR * 4.2, height: dotR * 4.2)),
                            with: .color(dotCol.opacity(0.45)), lineWidth: 0.8)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Kinetic Diamond Spine Node — gently breathes when active with an expanding echo-diamond halo!
+struct LivingDiamondNode: View {
+    let selected: Bool
+    let accent: Color
+    var phaseOffset: Double = 0.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let breathe = 1.0 + 0.08 * sin(t * 2.1 + phaseOffset)
+            let echo = (t * 0.34 + phaseOffset * 0.2).truncatingRemainder(dividingBy: 1.0)
+            let idleTilt = sin(t * 0.75 + phaseOffset) * 4.5
+
+            ZStack {
+                if selected {
+                    DiamondShape()
+                        .stroke(accent.opacity((1.0 - echo) * 0.55), lineWidth: 0.9)
+                        .frame(width: 12 + CGFloat(echo) * 14, height: 12 + CGFloat(echo) * 14)
+                }
+                DiamondShape()
+                    .fill(selected ? accent : CyberTheme.deepInk)
+                    .frame(width: selected ? 12 : 8.5, height: selected ? 12 : 8.5)
+                    .overlay(
+                        DiamondShape().stroke(selected ? CyberTheme.pearl : CyberTheme.copper.opacity(0.85), lineWidth: 1)
+                    )
+                    .scaleEffect(selected ? CGFloat(breathe) : 1.0)
+                    .rotationEffect(.degrees(selected ? 0 : idleTilt))
+            }
+        }
+        .frame(width: 24, height: 24)
+    }
+}
+
+/// Delicate optical carrier pulse gliding slowly along the vertical or horizontal spine thread!
+struct SpineCarrierThread: View {
+    let isVertical: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let frac = CGFloat((t * 0.19).truncatingRemainder(dividingBy: 1.0))
+
+            GeometryReader { geo in
+                ZStack(alignment: isVertical ? .top : .leading) {
+                    Rectangle()
+                        .fill(CyberTheme.celadon.opacity(0.28))
+                        .frame(width: isVertical ? 1 : nil, height: isVertical ? nil : 1)
+
+                    // Faint traveling optical pulse
+                    if isVertical {
+                        LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(width: 1.8, height: 34)
+                            .offset(y: max(0, (geo.size.height - 34) * frac))
+                    } else {
+                        LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 42, height: 1.8)
+                            .offset(x: max(0, (geo.size.width - 42) * frac))
+                    }
+                }
             }
         }
         .allowsHitTesting(false)

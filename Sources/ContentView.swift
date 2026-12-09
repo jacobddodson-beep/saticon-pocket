@@ -356,7 +356,11 @@ final class SaticonStudioModel: ObservableObject {
 struct ContentView: View {
     @StateObject private var studio = SaticonStudioModel()
 
+    @State private var spineMode: SpineMode = .rig
     @State private var openModule: RigModule? = nil
+    @State private var liveTab: LiveDeskTab = .tube
+    @State private var camSubOpen: Bool = false
+    @State private var webWideFocus: Bool = false
     @State private var showFieldGuide: Bool = false
     @State private var activeFieldNote: FieldNote = SaticonFieldGuide.overview
     @State private var zoomScale: CGFloat = 1.0
@@ -368,6 +372,22 @@ struct ContentView: View {
 
     private var feedAspect: CGFloat {
         (studio.pillarbox16x9 || studio.broadcastMode.isOnAir) ? (16.0 / 9.0) : (4.0 / 3.0)
+    }
+
+    /// True whenever a wide content/browsing blade (WEB1, WEB2, CHAT, LOG, or RIG->NET) is currently open.
+    private var isContentBladeOpen: Bool {
+        if spineMode == .live {
+            return liveTab == .web1 || liveTab == .web2 || liveTab == .chat || liveTab == .log
+        }
+        return openModule == .net
+    }
+
+    private var hasAnyBladeOpen: Bool {
+        if spineMode == .live {
+            if liveTab == .cam { return openModule != nil }
+            return liveTab != .tube
+        }
+        return openModule != nil
     }
 
     var body: some View {
@@ -390,6 +410,17 @@ struct ContentView: View {
             .statusBarHidden(isLandscape || isFullScreen)
         }
         .preferredColorScheme(.dark)
+        .onChange(of: studio.youtube.isStreaming) { _, streaming in
+            // Auto-transition into LIVE OS mode when going live so camera knobs stay privately tucked under ◇ CAM!
+            if streaming {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                    spineMode = .live
+                    liveTab = .tube
+                    camSubOpen = false
+                    openModule = nil
+                }
+            }
+        }
         .fileImporter(isPresented: $showLutPicker, allowedContentTypes: [.data, .plainText]) { res in
             if case .success(let url) = res {
                 studio.importCubeLUT(url: url)
@@ -474,7 +505,22 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Module Selection & Swipe Cycling
+    // MARK: - 2-Mode Spine Selection & Swipe Cycling (RIG <-> LIVE OS)
+    private func toggleSpineMode() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            if spineMode == .rig {
+                spineMode = .live
+                liveTab = (openModule == .net) ? .web1 : .tube
+                camSubOpen = false
+                if liveTab != .cam { openModule = nil }
+            } else {
+                spineMode = .rig
+                camSubOpen = false
+                if liveTab == .web1 || liveTab == .web2 { openModule = .net }
+            }
+        }
+    }
+
     private func selectModule(_ mod: RigModule) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             if openModule == mod {
@@ -487,14 +533,87 @@ struct ContentView: View {
         }
     }
 
-    private func stepModule(delta: Int) {
-        let all = RigModule.allCases
-        let currentIdx = openModule.flatMap { all.firstIndex(of: $0) } ?? (delta > 0 ? -1 : all.count)
-        let nextIdx = (currentIdx + delta + all.count) % all.count
+    private func selectLiveTab(_ tab: LiveDeskTab) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            openModule = all[nextIdx]
-            activeFieldNote = all[nextIdx].defaultNote
-            showChatSubpanel = false
+            switch tab {
+            case .tube:
+                liveTab = .tube
+                camSubOpen = false
+                openModule = nil
+            case .web1:
+                if liveTab == .web1 {
+                    liveTab = .tube
+                } else {
+                    liveTab = .web1
+                    studio.browser.activeTabIndex = 0
+                    activeFieldNote = SaticonFieldGuide.catNet
+                    camSubOpen = false
+                    openModule = nil
+                }
+            case .web2:
+                if liveTab == .web2 {
+                    liveTab = .tube
+                } else {
+                    liveTab = .web2
+                    studio.browser.activeTabIndex = 1
+                    activeFieldNote = SaticonFieldGuide.catNet
+                    camSubOpen = false
+                    openModule = nil
+                }
+            case .chat:
+                if liveTab == .chat {
+                    liveTab = .tube
+                } else {
+                    liveTab = .chat
+                    activeFieldNote = SaticonFieldGuide.catCast
+                    camSubOpen = false
+                    openModule = nil
+                }
+            case .log:
+                if liveTab == .log {
+                    liveTab = .tube
+                } else {
+                    liveTab = .log
+                    activeFieldNote = SaticonFieldGuide.catNet
+                    camSubOpen = false
+                    openModule = nil
+                }
+            case .cam:
+                if camSubOpen {
+                    camSubOpen = false
+                    openModule = nil
+                    liveTab = .tube
+                } else {
+                    liveTab = .cam
+                    camSubOpen = true
+                    if openModule == nil || openModule == .net {
+                        openModule = .signal
+                    }
+                    activeFieldNote = openModule?.defaultNote ?? SaticonFieldGuide.catSignal
+                }
+            }
+        }
+    }
+
+    private func stepSpine(delta: Int) {
+        if spineMode == .live {
+            let all = LiveDeskTab.allCases
+            let cur = all.firstIndex(of: liveTab) ?? 0
+            let next = all[(cur + delta + all.count) % all.count]
+            selectLiveTab(next)
+        } else {
+            let all = RigModule.allCases
+            let currentIdx = openModule.flatMap { all.firstIndex(of: $0) } ?? (delta > 0 ? -1 : all.count)
+            let nextIdx = (currentIdx + delta + all.count) % all.count
+            selectModule(all[nextIdx])
+        }
+    }
+
+    private func closeActiveBlade() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            openModule = nil
+            camSubOpen = false
+            liveTab = .tube
         }
     }
 
@@ -510,131 +629,208 @@ struct ContentView: View {
     }
 
     // ========================================================================
-    // LANDSCAPE LAYOUT — Luminous Vertical Spine + Chamfered Blade (Left),
-    //                    100% Pure 4:3 Pinch-to-Zoom Feed (Center),
-    //                    Kinetic Astrolabe OR Opposite-Side Spec Plate (Right)!
+    // LANDSCAPE LAYOUT — 2-Mode Living Diamond Spine + Saticon-Hero Balance!
+    // When WEB/CHAT/LOG is open, the resting right Astrolabe hides automatically
+    // to reclaim ~110pt so the 1983 Saticon stays HUGE beside the terminal!
     // ========================================================================
     private func landscapeOpticalLayout(size: CGSize) -> some View {
-        let hasBlade = (openModule != nil)
-        let isNetOpen = (openModule == .net)
-        let bladeW: CGFloat = isNetOpen
-            ? min(490, size.width * 0.52)
-            : (showFieldGuide ? min(234, size.width * 0.25) : min(258, size.width * 0.29))
-        let rightW: CGFloat = showFieldGuide ? min(214, size.width * 0.23) : (isNetOpen ? 86 : (hasBlade ? 104 : 156))
+        let hasBlade = hasAnyBladeOpen
+        let contentOpen = isContentBladeOpen
+        let showRightWing = showFieldGuide || !contentOpen
+
+        let bladeW: CGFloat = {
+            if contentOpen {
+                if showFieldGuide { return min(340, size.width * 0.37) }
+                return webWideFocus ? min(510, size.width * 0.54) : min(348, size.width * 0.37)
+            }
+            return showFieldGuide ? min(234, size.width * 0.25) : min(258, size.width * 0.29)
+        }()
+        let rightW: CGFloat = showFieldGuide ? min(214, size.width * 0.23) : (hasBlade ? 104 : 156)
 
         return HStack(spacing: 0) {
-            // LEFT WING: Floating Diamond Spine Rail + Optional Chamfered Frosted Blade
+            // LEFT WING: Living Diamond Spine + Optional Private ◇ CAM Sub-Strip + Frosted Blade
             HStack(spacing: 4) {
                 landscapeVerticalSpine
-                    .frame(width: 66)
-                    .padding(.vertical, 14)
+                    .frame(width: 68)
+                    .padding(.vertical, 12)
                     .padding(.leading, 8)
 
-                if let mod = openModule {
-                    moduleBlade(for: mod)
-                        .frame(width: bladeW)
+                // Private Backstage ◇ CAM Sub-Diamond Strip (only when ◇ CAM tapped in LIVE OS mode!)
+                if spineMode == .live && camSubOpen {
+                    landscapeCamSubSpine
+                        .frame(width: 44)
                         .padding(.vertical, 16)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+
+                if hasBlade {
+                    activeBladeView
+                        .frame(width: bladeW)
+                        .padding(.vertical, 14)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
 
-            // CENTER: 100% UNCLUTTERED, PINCH-TO-ZOOM 4:3 TUBE FEED
+            // CENTER: 100% UNCLUTTERED, PINCH-TO-ZOOM SATICON HERO FEED!
             Spacer(minLength: 6)
             unclutteredViewfinder(isLandscape: true)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxHeight: size.height - 26)
-                .padding(.vertical, 13)
-            Spacer(minLength: 6)
+                .frame(maxHeight: size.height - 24)
+                .padding(.vertical, 12)
+                .padding(.trailing, showRightWing ? 0 : 12)
+            Spacer(minLength: 4)
 
-            // RIGHT WING (Opposite Side of Feed!): Kinetic Astrolabe OR Editorial Spec Plate
-            Group {
-                if showFieldGuide {
-                    EditorialSpecPlate(note: activeFieldNote) {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                            showFieldGuide = false
+            // RIGHT WING: Opposite-Side Spec Plate OR Resting Kinetic Astrolabe (auto-hidden when browsing!)
+            if showRightWing {
+                Group {
+                    if showFieldGuide {
+                        EditorialSpecPlate(note: activeFieldNote) {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                showFieldGuide = false
+                            }
                         }
+                        .padding(.vertical, 14)
+                        .padding(.trailing, 12)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    } else {
+                        landscapeRightAstrolabeWing(compact: hasBlade)
+                            .padding(.vertical, 14)
+                            .padding(.trailing, 14)
                     }
-                    .padding(.vertical, 16)
-                    .padding(.trailing, 12)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                } else {
-                    landscapeRightAstrolabeWing(compact: hasBlade)
-                        .padding(.vertical, 16)
-                        .padding(.trailing, 14)
                 }
+                .frame(width: rightW)
             }
-            .frame(width: rightW)
         }
     }
 
-    /// Floating Vertical Luminous Spine (zero clunky boxes! Swipe up/down or tap!)
+    /// Private backstage copper sub-diamond strip revealed when ◇ CAM is tapped in LIVE OS mode!
+    private var landscapeCamSubSpine: some View {
+        VStack(spacing: 10) {
+            Text("CAM")
+                .font(.system(size: 7.5, weight: .black, design: .monospaced))
+                .foregroundColor(CyberTheme.copperGlow)
+            Rectangle().fill(CyberTheme.copperDim).frame(width: 24, height: 0.75)
+
+            ForEach(RigModule.cameraOnlyCases) { mod in
+                let sel = (openModule == mod)
+                Button(action: { selectModule(mod) }) {
+                    VStack(spacing: 2) {
+                        DiamondShape()
+                            .fill(sel ? CyberTheme.copperGlow : CyberTheme.deepInk)
+                            .frame(width: sel ? 9 : 6, height: sel ? 9 : 6)
+                            .overlay(DiamondShape().stroke(CyberTheme.copper, lineWidth: 0.9))
+                        Text(mod.rawValue)
+                            .font(.system(size: 7.5, weight: sel ? .heavy : .semibold, design: .monospaced))
+                            .foregroundColor(sel ? CyberTheme.copperGlow : CyberTheme.inkDim)
+                    }
+                    .frame(width: 38, height: 34)
+                    .background(sel ? CyberTheme.copper.opacity(0.16) : Color.clear)
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+        .background(CyberTheme.voidBg.opacity(0.65))
+        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+    }
+
+    /// Floating Vertical Luminous Spine with Living Carrier Wave + Breathing Diamonds + 1-tap RIG/OS switch!
     private var landscapeVerticalSpine: some View {
         ZStack(alignment: .leading) {
-            // Razor-thin vertical celadon spine
-            Rectangle()
-                .fill(CyberTheme.celadon.opacity(0.28))
-                .frame(width: 1)
-                .padding(.vertical, 18)
+            SpineCarrierThread(isVertical: true)
+                .frame(width: 4)
+                .padding(.vertical, 26)
                 .padding(.leading, 18)
 
             VStack(alignment: .leading, spacing: 0) {
-                Text("SATICON // 83")
-                    .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(CyberTheme.copper)
-                    .lineLimit(1)
-                    .padding(.bottom, 6)
+                // 1-Tap RIG <-> LIVE OS Mode Switcher at Spine Crown!
+                Button(action: { toggleSpineMode() }) {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(spineMode == .live ? CyberTheme.mint : CyberTheme.copper)
+                            .frame(width: 5, height: 5)
+                        Text(spineMode == .live ? "LIVE OS" : "RIG 83")
+                            .font(.system(size: 8, weight: .black, design: .monospaced))
+                            .foregroundColor(spineMode == .live ? CyberTheme.mint : CyberTheme.copperGlow)
+                    }
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(CyberTheme.voidBg.opacity(0.6))
+                    .overlay(Rectangle().stroke(spineMode == .live ? CyberTheme.mint.opacity(0.7) : CyberTheme.copperDim, lineWidth: 0.75))
+                }
+                .padding(.bottom, 6)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(RigModule.allCases) { mod in
-                        let sel = (openModule == mod)
-                        Button(action: { selectModule(mod) }) {
-                            ZStack(alignment: .leading) {
-                                if sel {
-                                    // Glowing horizontal selection beam extending into the blade!
-                                    Rectangle()
-                                        .fill(CyberTheme.mint.opacity(0.82))
-                                        .frame(width: 60, height: 1)
-                                        .offset(x: 2)
-                                }
-                                HStack(spacing: 8) {
-                                    ZStack {
-                                        if sel {
-                                            Text(mod.indexCode)
-                                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                                .foregroundColor(CyberTheme.copperGlow)
-                                                .offset(x: -14, y: -11)
-                                        }
-                                        DiamondShape()
-                                            .fill(sel ? CyberTheme.mint : CyberTheme.deepInk)
-                                            .frame(width: sel ? 12 : 8, height: sel ? 12 : 8)
-                                            .overlay(
-                                                DiamondShape().stroke(sel ? CyberTheme.pearl : CyberTheme.copper, lineWidth: 1)
-                                            )
+                if spineMode == .live {
+                    // LIVE OS CONTENT & BROWSING DIAMONDS!
+                    VStack(alignment: .leading, spacing: 11) {
+                        ForEach(Array(LiveDeskTab.allCases.enumerated()), id: \.element.id) { idx, tab in
+                            let sel = (liveTab == tab) || (tab == .cam && camSubOpen)
+                            let accent: Color = (tab == .cam) ? CyberTheme.copperGlow : CyberTheme.mint
+                            Button(action: { selectLiveTab(tab) }) {
+                                ZStack(alignment: .leading) {
+                                    if sel {
+                                        Rectangle()
+                                            .fill(accent.opacity(0.80))
+                                            .frame(width: 62, height: 1)
+                                            .offset(x: 4)
                                     }
-                                    .frame(width: 14)
-                                    .padding(.leading, 11)
-
-                                    Text(mod.rawValue)
-                                        .font(.system(size: sel ? 10 : 9, weight: sel ? .heavy : .semibold, design: .monospaced))
-                                        .foregroundColor(sel ? CyberTheme.mint : CyberTheme.ink.opacity(0.76))
+                                    HStack(spacing: 4) {
+                                        LivingDiamondNode(selected: sel, accent: accent, phaseOffset: Double(idx) * 0.9)
+                                            .padding(.leading, 7)
+                                        Text(tab.rawValue)
+                                            .font(.system(size: sel ? 9.5 : 8.5, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                            .foregroundColor(sel ? accent : CyberTheme.ink.opacity(0.76))
+                                    }
                                 }
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
                             }
-                            .frame(height: 22)
-                            .contentShape(Rectangle())
                         }
                     }
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 20)
-                        .onEnded { val in
-                            if val.translation.height < -20 { stepModule(delta: 1) }
-                            else if val.translation.height > 20 { stepModule(delta: -1) }
+                    .gesture(
+                        DragGesture(minimumDistance: 20)
+                            .onEnded { val in
+                                if val.translation.height < -20 { stepSpine(delta: 1) }
+                                else if val.translation.height > 20 { stepSpine(delta: -1) }
+                            }
+                    )
+                } else {
+                    // RIG ENGINEERING DIAMONDS!
+                    VStack(alignment: .leading, spacing: 11) {
+                        ForEach(Array(RigModule.allCases.enumerated()), id: \.element.id) { idx, mod in
+                            let sel = (openModule == mod)
+                            Button(action: { selectModule(mod) }) {
+                                ZStack(alignment: .leading) {
+                                    if sel {
+                                        Rectangle()
+                                            .fill(CyberTheme.mint.opacity(0.82))
+                                            .frame(width: 62, height: 1)
+                                            .offset(x: 4)
+                                    }
+                                    HStack(spacing: 4) {
+                                        LivingDiamondNode(selected: sel, accent: CyberTheme.mint, phaseOffset: Double(idx) * 0.9)
+                                            .padding(.leading, 7)
+                                        Text(mod.rawValue)
+                                            .font(.system(size: sel ? 9.5 : 8.5, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                            .foregroundColor(sel ? CyberTheme.mint : CyberTheme.ink.opacity(0.76))
+                                    }
+                                }
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
+                            }
                         }
-                )
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 20)
+                            .onEnded { val in
+                                if val.translation.height < -20 { stepSpine(delta: 1) }
+                                else if val.translation.height > 20 { stepSpine(delta: -1) }
+                            }
+                    )
+                }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
 
                 // Tactile Glowing REC Jewel right on the spine!
                 Button(action: { studio.toggleRecording() }) {
@@ -647,7 +843,7 @@ struct ContentView: View {
                                 .fill(CyberTheme.tally)
                                 .frame(width: studio.recorder.isRecording ? 13 : 8, height: studio.recorder.isRecording ? 13 : 8)
                         }
-                        .padding(.leading, 10)
+                        .padding(.leading, 11)
 
                         Text(studio.recorder.isRecording ? formatTime(studio.recorder.elapsedSeconds) : "REC")
                             .font(.system(size: 9, weight: .heavy, design: .monospaced))
@@ -788,17 +984,41 @@ struct ContentView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-            // 2. Pure 4:3 (or 16:9 ON-AIR OS) Pinch-to-Zoom Feed — docks compactly when NET browser is open!
+            // 2. Pure 4:3 (or 16:9 ON-AIR OS) Pinch-to-Zoom Feed — docks cleanly when browsing!
             unclutteredViewfinder(isLandscape: false)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: openModule == .net ? 168 : .infinity)
+                .frame(maxWidth: .infinity, maxHeight: isContentBladeOpen ? 204 : .infinity)
                 .padding(.horizontal, 12)
 
-            // 3. Horizontal Luminous Swipeable Diamond Spine
+            // 3. Horizontal Living Swipeable Diamond Spine
             portraitHorizontalSpine
                 .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+
+            // 3b. Private ◇ CAM Sub-Diamond Row (only when ◇ CAM expanded in LIVE OS mode!)
+            if spineMode == .live && camSubOpen {
+                HStack(spacing: 6) {
+                    Text("CAM //")
+                        .font(.system(size: 8, weight: .black, design: .monospaced))
+                        .foregroundColor(CyberTheme.copperGlow)
+                    ForEach(RigModule.cameraOnlyCases) { mod in
+                        let sel = (openModule == mod)
+                        Button(action: { selectModule(mod) }) {
+                            Text(mod.rawValue)
+                                .font(.system(size: 8.5, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                .foregroundColor(sel ? CyberTheme.deepInk : CyberTheme.copperGlow)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(sel ? CyberTheme.copperGlow : CyberTheme.voidBg.opacity(0.6))
+                                .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             // 4. Optional Opposite-Side Editorial Spec Plate
             if showFieldGuide {
@@ -813,19 +1033,19 @@ struct ContentView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            // 5. Chamfered Frosted Module Blade OR Serene Botanical Resting Deck
-            if let mod = openModule {
-                moduleBlade(for: mod)
+            // 5. Active Chamfered Frosted Blade OR Serene Botanical Resting Deck
+            if hasAnyBladeOpen {
+                activeBladeView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 16)
                     .transition(.opacity)
                     .gesture(
                         DragGesture(minimumDistance: 36)
                             .onEnded { val in
                                 if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                                    if val.translation.width < -36 { stepModule(delta: 1) }
-                                    else if val.translation.width > 36 { stepModule(delta: -1) }
+                                    if val.translation.width < -36 { stepSpine(delta: 1) }
+                                    else if val.translation.width > 36 { stepSpine(delta: -1) }
                                 }
                             }
                     )
@@ -833,18 +1053,30 @@ struct ContentView: View {
                 portraitRestingConservatoryDeck
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 16)
             }
         }
     }
 
     private var portraitTopBar: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("SATICON // 83")
-                    .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                    .tracking(1.0)
-                    .foregroundColor(CyberTheme.copperGlow)
+                HStack(spacing: 6) {
+                    Text("SATICON // 83")
+                        .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundColor(CyberTheme.copperGlow)
+
+                    // 1-Tap RIG <-> LIVE OS Mode Toggle
+                    Button(action: { toggleSpineMode() }) {
+                        Text(spineMode == .live ? "LIVE OS" : "RIG")
+                            .font(.system(size: 7.5, weight: .black, design: .monospaced))
+                            .foregroundColor(spineMode == .live ? CyberTheme.deepInk : CyberTheme.copperGlow)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(spineMode == .live ? CyberTheme.mint : CyberTheme.voidBg.opacity(0.6))
+                            .overlay(Rectangle().stroke(spineMode == .live ? CyberTheme.mint : CyberTheme.copperDim, lineWidth: 0.75))
+                    }
+                }
                 HStack(spacing: 5) {
                     Text(String(format: "%.1fp", studio.liveFps))
                         .foregroundColor(studio.liveFps >= 48 ? CyberTheme.mint : CyberTheme.copper)
@@ -901,7 +1133,7 @@ struct ContentView: View {
             Button(action: {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                     showFieldGuide.toggle()
-                    if showFieldGuide && openModule == nil {
+                    if showFieldGuide && !hasAnyBladeOpen {
                         activeFieldNote = SaticonFieldGuide.overview
                     }
                 }
@@ -916,28 +1148,41 @@ struct ContentView: View {
 
     private var portraitHorizontalSpine: some View {
         ZStack {
-            Rectangle()
-                .fill(CyberTheme.celadon.opacity(0.30))
-                .frame(height: 1)
+            SpineCarrierThread(isVertical: false)
+                .frame(height: 4)
                 .offset(y: -8)
 
-            HStack(spacing: 0) {
-                ForEach(RigModule.allCases) { mod in
-                    let sel = (openModule == mod)
-                    Button(action: { selectModule(mod) }) {
-                        VStack(spacing: 6) {
-                            DiamondShape()
-                                .fill(sel ? CyberTheme.mint : CyberTheme.deepInk)
-                                .frame(width: sel ? 13 : 8, height: sel ? 13 : 8)
-                                .overlay(
-                                    DiamondShape().stroke(sel ? CyberTheme.pearl : CyberTheme.copper, lineWidth: 1)
-                                )
-                            Text(mod.rawValue)
-                                .font(.system(size: 9.5, weight: sel ? .heavy : .semibold, design: .monospaced))
-                                .foregroundColor(sel ? CyberTheme.mint : CyberTheme.inkDim)
+            if spineMode == .live {
+                HStack(spacing: 0) {
+                    ForEach(Array(LiveDeskTab.allCases.enumerated()), id: \.element.id) { idx, tab in
+                        let sel = (liveTab == tab) || (tab == .cam && camSubOpen)
+                        let accent: Color = (tab == .cam) ? CyberTheme.copperGlow : CyberTheme.mint
+                        Button(action: { selectLiveTab(tab) }) {
+                            VStack(spacing: 2) {
+                                LivingDiamondNode(selected: sel, accent: accent, phaseOffset: Double(idx) * 0.9)
+                                Text(tab.rawValue)
+                                    .font(.system(size: 9, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                    .foregroundColor(sel ? accent : CyberTheme.inkDim)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
                         }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(Array(RigModule.allCases.enumerated()), id: \.element.id) { idx, mod in
+                        let sel = (openModule == mod)
+                        Button(action: { selectModule(mod) }) {
+                            VStack(spacing: 2) {
+                                LivingDiamondNode(selected: sel, accent: CyberTheme.mint, phaseOffset: Double(idx) * 0.9)
+                                Text(mod.rawValue)
+                                    .font(.system(size: 9, weight: sel ? .heavy : .semibold, design: .monospaced))
+                                    .foregroundColor(sel ? CyberTheme.mint : CyberTheme.inkDim)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
                     }
                 }
             }
@@ -945,8 +1190,8 @@ struct ContentView: View {
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { val in
-                    if val.translation.width < -20 { stepModule(delta: 1) }
-                    else if val.translation.width > 20 { stepModule(delta: -1) }
+                    if val.translation.width < -20 { stepSpine(delta: 1) }
+                    else if val.translation.width > 20 { stepSpine(delta: -1) }
                 }
         )
     }
@@ -1110,16 +1355,12 @@ struct ContentView: View {
             code: mod.windowCode,
             title: mod.windowTitle,
             accent: accent,
-            onClose: {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    openModule = nil
-                }
-            }
+            onClose: { closeActiveBlade() }
         ) {
             if mod == .net {
                 netTerminalBladeBody
             } else if mod == .cast && showChatSubpanel {
-                chatSubpanelView
+                chatSubpanelView(showBackButton: true)
             } else {
                 BotanicalScrollView {
                     VStack(alignment: .leading, spacing: 11) {
@@ -1492,163 +1733,235 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 06 — IN-UNIVERSE 2002 NET TERMINAL + ON-AIR OS BROADCAST + LOG PAD!
+    // ========================================================================
+    // ACTIVE BLADE ROUTER (Handles BOTH RIG Modules AND LIVE OS Content Tabs!)
+    // ========================================================================
+    @ViewBuilder
+    private var activeBladeView: some View {
+        if spineMode == .live {
+            switch liveTab {
+            case .web1, .web2:
+                ChamferedGlassBlade(
+                    code: liveTab == .web1 ? "NET // 01" : "NET // 02",
+                    title: studio.browser.activeTab.currentTitle.uppercased(),
+                    accent: studio.broadcastMode.isOnAir ? CyberTheme.tally : CyberTheme.jade,
+                    onClose: { closeActiveBlade() }
+                ) {
+                    netTerminalBladeBody
+                }
+            case .chat:
+                ChamferedGlassBlade(
+                    code: "LIVE // CHAT",
+                    title: "YOUTUBE CHAT TERMINAL",
+                    accent: CyberTheme.copperGlow,
+                    onClose: { closeActiveBlade() }
+                ) {
+                    chatSubpanelView(showBackButton: false)
+                }
+            case .log:
+                ChamferedGlassBlade(
+                    code: "LOG // PAD",
+                    title: "STREAM FIELD NOTES",
+                    accent: CyberTheme.copper,
+                    onClose: { closeActiveBlade() }
+                ) {
+                    logPadStandaloneBody
+                }
+            case .cam:
+                if let mod = openModule {
+                    moduleBlade(for: mod)
+                }
+            case .tube:
+                EmptyView()
+            }
+        } else if let mod = openModule {
+            moduleBlade(for: mod)
+        }
+    }
+
+    // MARK: 06 — IN-UNIVERSE 2002 NET TERMINAL (Dual Persistent Tabs + TUBE+WEB Hero Ratio + ⇄ Swap!)
     private var netTerminalBladeBody: some View {
-        VStack(spacing: 0) {
-            // 1. ON-AIR Broadcast Safety Strip (PRIVATE vs OS DESK vs SPLIT) + CRT Web + LOG Pad
-            HStack(spacing: 5) {
-                ForEach(OSBroadcastMode.allCases) { m in
-                    let sel = (studio.broadcastMode == m)
-                    let col: Color = m.isOnAir ? CyberTheme.tally : CyberTheme.mint
+        let tab = studio.browser.activeTab
+        let urlBinding = Binding<String>(
+            get: { studio.browser.activeTab.urlInput },
+            set: { studio.browser.activeTab.urlInput = $0 }
+        )
+
+        return VStack(spacing: 0) {
+            // 1. ON-AIR Broadcast Safety Strip (PRIVATE | TUBE+WEB | WEB+PIP | SPLIT) + CRT + ⇄ Size Swap!
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(OSBroadcastMode.allCases) { m in
+                        let sel = (studio.broadcastMode == m)
+                        let col: Color = m.isOnAir ? CyberTheme.tally : CyberTheme.mint
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                studio.broadcastMode = m
+                            }
+                        }) {
+                            HStack(spacing: 3) {
+                                if sel && m.isOnAir {
+                                    Circle().fill(Color.white).frame(width: 4.5, height: 4.5)
+                                }
+                                Text(m.shortLabel)
+                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            }
+                            .foregroundColor(sel ? (m.isOnAir ? .white : CyberTheme.deepInk) : CyberTheme.inkDim)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(sel ? col : CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(sel ? col : CyberTheme.celadon.opacity(0.24), lineWidth: 0.8))
+                        }
+                    }
+
+                    // Dual Tab Quick-Switch when opened from RIG mode (in LIVE OS mode WEB1/WEB2 are on the spine!)
+                    if spineMode == .rig {
+                        Button(action: {
+                            studio.browser.activeTabIndex = (studio.browser.activeTabIndex == 0) ? 1 : 0
+                        }) {
+                            Text("TAB \(studio.browser.activeTabIndex + 1)/2")
+                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .foregroundColor(CyberTheme.copperGlow)
+                                .padding(.horizontal, 6).padding(.vertical, 4.5)
+                                .background(CyberTheme.voidBg.opacity(0.55))
+                                .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                        }
+                    }
+
+                    Button(action: { tab.botanicalWebTint.toggle() }) {
+                        Text("CRT")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(tab.botanicalWebTint ? CyberTheme.deepInk : CyberTheme.jade)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(tab.botanicalWebTint ? CyberTheme.jade : CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.8))
+                    }
+
+                    // 1-Tap Local Screen Size Swap (Saticon Big <-> Web Wide!)
                     Button(action: {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            studio.broadcastMode = m
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            webWideFocus.toggle()
                         }
                     }) {
-                        HStack(spacing: 3) {
-                            if sel && m.isOnAir {
-                                Circle().fill(Color.white).frame(width: 5, height: 5)
-                            }
-                            Text(m.shortLabel)
-                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                        }
-                        .foregroundColor(sel ? (m.isOnAir ? .white : CyberTheme.deepInk) : CyberTheme.inkDim)
-                        .padding(.horizontal, 7).padding(.vertical, 5)
-                        .background(sel ? col : CyberTheme.voidBg.opacity(0.55))
-                        .overlay(Rectangle().stroke(sel ? col : CyberTheme.celadon.opacity(0.24), lineWidth: 0.8))
-                    }
-                }
-
-                Spacer(minLength: 2)
-
-                Button(action: { studio.browser.botanicalWebTint.toggle() }) {
-                    Text("CRT")
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                        .foregroundColor(studio.browser.botanicalWebTint ? CyberTheme.deepInk : CyberTheme.jade)
-                        .padding(.horizontal, 6).padding(.vertical, 5)
-                        .background(studio.browser.botanicalWebTint ? CyberTheme.jade : CyberTheme.voidBg.opacity(0.55))
-                        .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.8))
-                }
-
-                Button(action: { studio.browser.showLogPad.toggle() }) {
-                    Text(studio.browser.showLogPad ? "WEB" : "LOG")
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                        .foregroundColor(studio.browser.showLogPad ? CyberTheme.deepInk : CyberTheme.copperGlow)
-                        .padding(.horizontal, 6).padding(.vertical, 5)
-                        .background(studio.browser.showLogPad ? CyberTheme.copper : CyberTheme.voidBg.opacity(0.55))
-                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
-                }
-
-                SpecQuestionBadge(active: showFieldGuide && activeFieldNote == SaticonFieldGuide.catNet) {
-                    inspectNote(SaticonFieldGuide.catNet)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(CyberTheme.voidBg.opacity(0.50))
-
-            if studio.browser.showLogPad {
-                // In-Universe Stream Field Notes Scratchpad (auto-saved!)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("// STREAM LOG PAD  (PRIVATE SCRATCHPAD — AUTO-SAVED)")
-                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(CyberTheme.copperGlow)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 6)
-
-                    TextEditor(text: $studio.browser.logPadText)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(CyberTheme.ink)
-                        .scrollContentBackground(.hidden)
-                        .background(CyberTheme.voidBg.opacity(0.65))
-                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
-                        .padding(8)
-                }
-            } else {
-                // 2. 2002 Terminal Address Bar (Back / Fwd / Reload / URL or Search)
-                HStack(spacing: 5) {
-                    Button(action: { studio.browser.goBack() }) {
-                        Text("◂")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundColor(studio.browser.canGoBack ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
-                            .frame(width: 22, height: 24)
-                    }
-                    Button(action: { studio.browser.goForward() }) {
-                        Text("▸")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundColor(studio.browser.canGoForward ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
-                            .frame(width: 22, height: 24)
-                    }
-                    Button(action: { studio.browser.reload() }) {
-                        Text("↻")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        Text(webWideFocus ? "⇄ TUBE" : "⇄ WIDE")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.copperGlow)
-                            .frame(width: 22, height: 24)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
                     }
 
-                    TextField("URL or search...", text: $studio.browser.urlInput)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(CyberTheme.ink)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        .submitLabel(.go)
-                        .onSubmit { studio.browser.navigate(to: studio.browser.urlInput) }
-                        .padding(.horizontal, 6).padding(.vertical, 4)
-                        .background(CyberTheme.voidBg.opacity(0.75))
-                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
-
-                    Button(action: { studio.browser.navigate(to: studio.browser.urlInput) }) {
-                        Text("GO")
-                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(CyberTheme.deepInk)
-                            .padding(.horizontal, 7).padding(.vertical, 5)
-                            .background(CyberTheme.jade)
+                    SpecQuestionBadge(active: showFieldGuide && activeFieldNote == SaticonFieldGuide.catNet) {
+                        inspectNote(SaticonFieldGuide.catNet)
                     }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
+            }
+            .background(CyberTheme.voidBg.opacity(0.52))
 
-                // 3. One-Tap Quick Portal Bookmarks Strip
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(studio.browser.bookmarks) { bm in
-                            Button(action: { studio.browser.navigate(to: bm.url) }) {
-                                Text(bm.label)
-                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                                    .foregroundColor(CyberTheme.celadon)
-                                    .padding(.horizontal, 7).padding(.vertical, 3.5)
-                                    .background(CyberTheme.voidBg.opacity(0.55))
-                                    .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
-                            }
+            // 2. 2002 Terminal Address Bar (Back / Fwd / Reload / URL or Search)
+            HStack(spacing: 4) {
+                Button(action: { tab.goBack() }) {
+                    Text("◂")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(tab.canGoBack ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
+                        .frame(width: 20, height: 24)
+                }
+                Button(action: { tab.goForward() }) {
+                    Text("▸")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(tab.canGoForward ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
+                        .frame(width: 20, height: 24)
+                }
+                Button(action: { tab.reload() }) {
+                    Text("↻")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(CyberTheme.copperGlow)
+                        .frame(width: 20, height: 24)
+                }
+
+                TextField("URL or search...", text: urlBinding)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(CyberTheme.ink)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit { tab.navigate(to: tab.urlInput) }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .background(CyberTheme.voidBg.opacity(0.75))
+                    .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+
+                Button(action: { tab.navigate(to: tab.urlInput) }) {
+                    Text("GO")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.deepInk)
+                        .padding(.horizontal, 7).padding(.vertical, 5)
+                        .background(CyberTheme.jade)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            // 3. One-Tap Quick Portal Bookmarks Strip
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(studio.browser.bookmarks) { bm in
+                        Button(action: { tab.navigate(to: bm.url) }) {
+                            Text(bm.label)
+                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .foregroundColor(CyberTheme.celadon)
+                                .padding(.horizontal, 7).padding(.vertical, 3.5)
+                                .background(CyberTheme.voidBg.opacity(0.55))
+                                .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
                         }
                     }
-                    .padding(.horizontal, 8)
                 }
-                .padding(.bottom, 5)
-
-                // Subtle 1.5pt mint loading hairline
-                Rectangle()
-                    .fill(studio.browser.isLoading ? CyberTheme.mint : CyberTheme.copperDim.opacity(0.45))
-                    .frame(height: 1.5)
-
-                // 4. Persistent Live WebView (never reloads when switching tabs!)
-                PersistentWebViewHost(webView: studio.browser.webView)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(4)
+                .padding(.horizontal, 8)
             }
+            .padding(.bottom, 4)
+
+            // Subtle 1.5pt mint loading hairline
+            Rectangle()
+                .fill(tab.isLoading ? CyberTheme.mint : CyberTheme.copperDim.opacity(0.45))
+                .frame(height: 1.5)
+
+            // 4. Persistent Live WebView (swaps seamlessly between WEB 1 and WEB 2!)
+            PersistentWebViewHost(webView: tab.webView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(4)
         }
     }
 
-    private var chatSubpanelView: some View {
+    private var logPadStandaloneBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("// STREAM LOG PAD  (PRIVATE SCRATCHPAD — AUTO-SAVED)")
+                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .foregroundColor(CyberTheme.copperGlow)
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+
+            TextEditor(text: $studio.browser.logPadText)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundColor(CyberTheme.ink)
+                .scrollContentBackground(.hidden)
+                .background(CyberTheme.voidBg.opacity(0.65))
+                .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                .padding(8)
+        }
+    }
+
+    private func chatSubpanelView(showBackButton: Bool = true) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Button(action: { withAnimation { showChatSubpanel = false } }) {
-                    Text("◂ BACK")
-                        .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                        .foregroundColor(CyberTheme.copperGlow)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.85))
+                if showBackButton {
+                    Button(action: { withAnimation { showChatSubpanel = false } }) {
+                        Text("◂ BACK")
+                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                            .foregroundColor(CyberTheme.copperGlow)
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.85))
+                    }
                 }
                 underlinedField("YouTube Live Video ID or URL", text: $studio.youtubeVideoID, secure: false)
             }
