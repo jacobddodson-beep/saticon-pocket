@@ -25,7 +25,7 @@ jobs:
       - name: Convert 2xLiveActionV1_SPAN ONNX -> Apple Neural Engine FP16 CoreML (.mlpackage)
         run: |
           python3 -m pip install -q --upgrade pip
-          python3 -m pip install -q numpy onnx torch coremltools
+          python3 -m pip install -q "numpy<2" onnx torch coremltools
           python3 Scripts/convert_span_to_coreml.py
           ls -la Sources/SPAN2xLiveAction.mlpackage
 
