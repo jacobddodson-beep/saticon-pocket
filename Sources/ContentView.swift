@@ -14,6 +14,7 @@ final class SaticonStudioModel: ObservableObject {
     var recorder = MasterRecorder()
     var youtube  = YouTubeLiveManager()
     var browser  = InUniverseBrowserModel()
+    var audio    = BroadcastAudioEngine()
     private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
@@ -117,6 +118,12 @@ final class SaticonStudioModel: ObservableObject {
         recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         youtube.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         browser.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        audio.objectWillChange.sink    { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        audio.onProcessedSampleBuffer = { [weak self] sb in
+            guard let self = self else { return }
+            self.recorder.appendAudio(sampleBuffer: sb)
+            self.youtube.appendAudio(sampleBuffer: sb)
+        }
         wirePipeline()
         receiver.start(port: 5000)
     }
@@ -250,7 +257,11 @@ final class SaticonStudioModel: ObservableObject {
     func toggleRecording() {
         if recorder.isRecording {
             recorder.stopRecording()
+            audio.releaseConsumer("rec")
         } else {
+            if recorder.includeMicAudio {
+                audio.acquireConsumer("rec")
+            }
             recorder.startRecording(
                 width: activeOutputWidth,
                 height: Int(uniforms.outHeight),
@@ -262,17 +273,25 @@ final class SaticonStudioModel: ObservableObject {
     func toggleStreaming(openCastDrawerIfEmpty: () -> Void) {
         if youtube.isStreaming {
             youtube.stopStream()
+            audio.releaseConsumer("stream")
             if recorder.autoRecordWithStream && recorder.isRecording {
                 recorder.stopRecording()
+                audio.releaseConsumer("rec")
             }
         } else if youtube.streamKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             openCastDrawerIfEmpty()
         } else {
+            if youtube.includeMicAudio {
+                audio.acquireConsumer("stream")
+            }
             youtube.startStream(
                 width: activeOutputWidth,
                 height: Int(uniforms.outHeight)
             )
             if recorder.autoRecordWithStream && !recorder.isRecording {
+                if recorder.includeMicAudio {
+                    audio.acquireConsumer("rec")
+                }
                 recorder.startRecording(
                     width: activeOutputWidth,
                     height: Int(uniforms.outHeight),
@@ -961,11 +980,12 @@ struct ContentView: View {
 
                 Spacer(minLength: 2)
 
-                // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe
+                // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe (Audio-Reactive!)
                 SaticonAstrolabeView(
                     isLive: studio.previewCoordinator.hasFrame,
                     isRecording: studio.recorder.isRecording,
-                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper
+                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
+                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0
                 )
                 .frame(width: compact ? 84 : 126, height: compact ? 84 : 126)
                 .frame(maxWidth: .infinity)
@@ -1018,6 +1038,14 @@ struct ContentView: View {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundColor(CyberTheme.copperGlow)
+                    }
+
+                    Spacer(minLength: 2)
+
+                    Button(action: { studio.audio.toggleMute() }) {
+                        Text(studio.audio.params.muted ? "MUTE" : "MIC")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon)
                     }
 
                     Spacer(minLength: 2)
@@ -1190,6 +1218,15 @@ struct ContentView: View {
                     .frame(width: 22, height: 22)
             }
 
+            Button(action: { studio.audio.toggleMute() }) {
+                Text(studio.audio.params.muted ? "MUTE" : "MIC")
+                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                    .foregroundColor(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(studio.audio.params.muted ? CyberTheme.tally.opacity(0.22) : Color.clear)
+                    .overlay(Rectangle().stroke(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon.opacity(0.30), lineWidth: 0.7))
+            }
+
             Button(action: { studio.cycleOpticalMode() }) {
                 Text(studio.opticalModeTag)
                     .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
@@ -1286,7 +1323,8 @@ struct ContentView: View {
                 SaticonAstrolabeView(
                     isLive: studio.previewCoordinator.hasFrame,
                     isRecording: studio.recorder.isRecording,
-                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper
+                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
+                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0
                 )
                 .frame(width: 96, height: 96)
 
@@ -1427,6 +1465,7 @@ struct ContentView: View {
             case .signal:  return CyberTheme.celadon
             case .neural:  return CyberTheme.jade
             case .color:   return CyberTheme.mint
+            case .audio:   return studio.audio.params.muted ? CyberTheme.tally : CyberTheme.mint
             case .silicon: return CyberTheme.copper
             case .cast:    return studio.isLiveOrRec ? CyberTheme.tally : CyberTheme.copper
             case .net:     return studio.broadcastMode.isOnAir ? CyberTheme.tally : CyberTheme.jade
@@ -1450,6 +1489,7 @@ struct ContentView: View {
                         case .signal:  signalBladeBody
                         case .neural:  neuralBladeBody
                         case .color:   colorBladeBody
+                        case .audio:   audioBladeBody
                         case .silicon: siliconBladeBody
                         case .cast:    castBladeBody
                         case .net:     EmptyView()
@@ -1667,7 +1707,118 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 04 — VRD-MC3 SILICON BLADE
+    // MARK: 04 — BROADCAST AUDIO DSP BLADE (Shure Prologue 24L -> SM58 + 48 kHz Denoise + Lip-Sync!)
+    private var audioBladeBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Connected USB-C / Mic Header + Apple A19 Neural Voice Isolation Button
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(studio.audio.activeInputName.uppercased())
+                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.celadon)
+                        .lineLimit(1)
+                    Text("48 kHz CENTERED MONO  •  \(studio.audio.micModeLabel)")
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .foregroundColor(CyberTheme.inkDim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button(action: { studio.audio.openAppleVoiceIsolationPicker() }) {
+                    Text("A19 ISO")
+                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.jade)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .background(CyberTheme.voidBg.opacity(0.6))
+                        .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.7), lineWidth: 0.75))
+                }
+            }
+
+            // Live 20-Segment Botanical Plasma VU & Gain-Reduction Meters!
+            VStack(spacing: 4) {
+                BroadcastVUMeterBar(label: "IN",  dbValue: studio.audio.inputPeakDb,  minDb: -60, maxDb: 0)
+                BroadcastVUMeterBar(label: "OUT", dbValue: studio.audio.outputPeakDb, minDb: -60, maxDb: 0)
+                BroadcastVUMeterBar(label: "GR",  dbValue: studio.audio.gainReductionDb, minDb: 0, maxDb: 18, isGainReduction: true)
+            }
+            .padding(7)
+            .background(CyberTheme.voidBg.opacity(0.55))
+            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+
+            // Instant Broadcast Action Row: MUTE | DSP ON/RAW | LEARN ROOM
+            HStack(spacing: 5) {
+                hairlineActionChip(studio.audio.params.muted ? "● MUTED" : "MUTE MIC",
+                                   active: studio.audio.params.muted, accent: CyberTheme.tally) {
+                    studio.audio.toggleMute()
+                }
+                hairlineActionChip(studio.audio.params.bypass ? "RAW A/B" : "DSP ON",
+                                   active: !studio.audio.params.bypass, accent: CyberTheme.mint) {
+                    studio.audio.params.bypass.toggle()
+                }
+                hairlineActionChip(studio.audio.isLearningNoise ? "LEARNING…" : "LEARN ROOM",
+                                   active: studio.audio.isLearningNoise, accent: CyberTheme.copperGlow) {
+                    studio.audio.learnRoomNoise()
+                }
+            }
+
+            // 1-Tap Microphone Profiles (Shure Prologue 24L -> SM58 default!)
+            sectionHeader("MIC PROFILES")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                ForEach(AudioPreset.allCases) { preset in
+                    let sel = (studio.audio.activePreset == preset)
+                    Button(action: { studio.audio.applyPreset(preset) }) {
+                        HStack(spacing: 4) {
+                            if sel { DiamondShape().fill(CyberTheme.deepInk).frame(width: 5, height: 5) }
+                            Text(preset.rawValue)
+                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(sel ? CyberTheme.deepInk : CyberTheme.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(sel ? (preset == .rawBypass ? CyberTheme.copper : CyberTheme.mint) : CyberTheme.voidBg.opacity(0.45))
+                        .overlay(Rectangle().stroke(sel ? CyberTheme.mint : CyberTheme.celadon.opacity(0.26), lineWidth: 0.8))
+                    }
+                }
+            }
+
+            // STAGE 1: PREAMP & 24 dB/OCT RUMBLE HIGH-PASS FILTER
+            sectionHeader("1 // INPUT & 24 dB/OCT HPF")
+            plasmaMeter("Preamp Input Trim", value: $studio.audio.params.inputGainDb, range: -12...24, pct: false, signed: true, suffix: " dB", accent: CyberTheme.celadon, note: SaticonFieldGuide.catAudio)
+            archSwitch("Steep 24 dB/oct Rumble HPF", isOn: $studio.audio.params.hpfEnabled, note: SaticonFieldGuide.audioHPF)
+            if studio.audio.params.hpfEnabled {
+                plasmaMeter("HPF Cutoff (Handling)", value: $studio.audio.params.hpfHz, range: 60...160, pct: false, signed: false, suffix: " Hz", accent: CyberTheme.mint, note: SaticonFieldGuide.audioHPF)
+            }
+
+            // STAGE 2: 48 kHz SPECTRAL DENOISER & HANDLING-THUMP KILLER
+            sectionHeader("2 // DENOISE & THUMP KILLER")
+            plasmaMeter("48 kHz Spectral Denoise", value: $studio.audio.params.denoiseAmount, range: 0...1, pct: true, accent: CyberTheme.jade, note: SaticonFieldGuide.audioDenoise)
+            plasmaMeter("Handling-Thump Killer", value: $studio.audio.params.thumpKiller, range: 0...1, pct: true, accent: CyberTheme.copperGlow, note: SaticonFieldGuide.audioDenoise)
+            plasmaMeter("Soft Expander Gate", value: $studio.audio.params.gateThresholdDb, range: -65...(-20), pct: false, signed: false, suffix: " dB", accent: CyberTheme.celadon, note: SaticonFieldGuide.audioDenoise)
+
+            // STAGE 3: SM58 SCULPTING EQ + 13.5 kHz PROLOGUE HISS GUARD
+            sectionHeader("3 // SM58 PARAMETRIC EQ")
+            plasmaMeter("Mud Cut (260 Hz)", value: $studio.audio.params.mudCutDb, range: -8...4, pct: false, signed: true, suffix: " dB", accent: CyberTheme.copper, note: SaticonFieldGuide.audioSM58EQ)
+            plasmaMeter("SM58 Presence (4.5 kHz)", value: $studio.audio.params.presenceDb, range: -3...8, pct: false, signed: true, suffix: " dB", accent: CyberTheme.mint, note: SaticonFieldGuide.audioSM58EQ)
+            plasmaMeter("Air High-Shelf (9 kHz)", value: $studio.audio.params.airShelfDb, range: 0...6, pct: false, signed: true, suffix: " dB", accent: CyberTheme.jade, note: SaticonFieldGuide.audioSM58EQ)
+            archSwitch("13.5 kHz Prologue Hiss Guard", isOn: $studio.audio.params.hissGuardEnabled, note: SaticonFieldGuide.audioSM58EQ)
+
+            // STAGE 4: HARMONIC EXCITER + BROADCAST DYNAMICS + LIP-SYNC
+            sectionHeader("4 // EXCITER, DYNAMICS & SYNC")
+            plasmaMeter("Harmonic Air Exciter", value: $studio.audio.params.exciterMix, range: 0...1, pct: true, accent: CyberTheme.copperGlow, note: SaticonFieldGuide.audioExciter)
+            plasmaMeter("Broadcast Opto Comp", value: $studio.audio.params.compAmount, range: 0...1, pct: true, accent: CyberTheme.mint, note: SaticonFieldGuide.audioDynamics)
+            plasmaMeter("Dynamic De-Esser (6.5k)", value: $studio.audio.params.deEsserAmount, range: 0...1, pct: true, accent: CyberTheme.celadon, note: SaticonFieldGuide.audioDynamics)
+            plasmaMeter("Lip-Sync Mic Delay", value: $studio.audio.params.syncDelayMs, range: 0...200, pct: false, signed: false, suffix: " ms", accent: CyberTheme.copper, note: SaticonFieldGuide.audioSyncDelay)
+            archSwitch("Audio-Reactive Astrolabe", isOn: $studio.audio.params.reactiveAstrolabe, note: SaticonFieldGuide.catAudio)
+        }
+        .onAppear {
+            studio.audio.acquireConsumer("aud_blade")
+            studio.audio.refreshRouteInfo()
+        }
+        .onDisappear {
+            studio.audio.releaseConsumer("aud_blade")
+        }
+    }
+
+    // MARK: 05 — VRD-MC3 SILICON BLADE
     private var siliconBladeBody: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {

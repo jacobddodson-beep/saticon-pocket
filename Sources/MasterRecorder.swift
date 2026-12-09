@@ -14,7 +14,7 @@ enum RecordCodec: String, CaseIterable, Identifiable {
 /// Records the processed 1440x1080p59.94 (or 1920x1080p59.94) Metal output straight into
 /// the iPhone 17 Pro Max Photos Library (with automatic Files app backup).
 /// Works completely standalone OR simultaneously while streaming live to YouTube!
-final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+final class MasterRecorder: NSObject, ObservableObject {
     @Published var isRecording: Bool = false
     @Published var elapsedSeconds: Int = 0
     @Published var statusMessage: String = "Standby"
@@ -26,8 +26,6 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
-    private var audioSession: AVCaptureSession?
-    private let audioQueue = DispatchQueue(label: "com.saticon.recaudio", qos: .userInitiated)
     private var currentURL: URL?
     private var startWallTime: CFTimeInterval = 0
     private var lastVideoPtsTicks: Int64 = -1
@@ -117,43 +115,22 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
             }
             w.add(vIn)
 
-            // Optional native AVCaptureSession mic capture (100% crash-safe!)
+            // Unified mastered audio track fed by BroadcastAudioEngine (zero mic contention!)
             var aIn: AVAssetWriterInput? = nil
-            var capSession: AVCaptureSession? = nil
             var audioEnabled = false
-            if enableMic, let micDev = AVCaptureDevice.default(for: .audio) {
-                do {
-                    let avSess = AVAudioSession.sharedInstance()
-                    try avSess.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-                    try avSess.setActive(true)
-
-                    let sess = AVCaptureSession()
-                    sess.automaticallyConfiguresApplicationAudioSession = false
-                    let devIn = try AVCaptureDeviceInput(device: micDev)
-                    let audOut = AVCaptureAudioDataOutput()
-                    audOut.setSampleBufferDelegate(self, queue: audioQueue)
-
-                    if sess.canAddInput(devIn) && sess.canAddOutput(audOut) {
-                        sess.addInput(devIn)
-                        sess.addOutput(audOut)
-
-                        let aSettings: [String: Any] = [
-                            AVFormatIDKey: kAudioFormatMPEG4AAC,
-                            AVSampleRateKey: 48000,
-                            AVNumberOfChannelsKey: 1,
-                            AVEncoderBitRateKey: 192_000
-                        ]
-                        let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: aSettings)
-                        candidate.expectsMediaDataInRealTime = true
-                        if w.canAdd(candidate) {
-                            w.add(candidate)
-                            aIn = candidate
-                            capSession = sess
-                            audioEnabled = true
-                        }
-                    }
-                } catch {
-                    print("[MasterRecorder] Mic capture skipped (recording video-only): \(error)")
+            if enableMic {
+                let aSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48000,
+                    AVNumberOfChannelsKey: 1,
+                    AVEncoderBitRateKey: 192_000
+                ]
+                let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: aSettings)
+                candidate.expectsMediaDataInRealTime = true
+                if w.canAdd(candidate) {
+                    w.add(candidate)
+                    aIn = candidate
+                    audioEnabled = true
                 }
             }
 
@@ -169,7 +146,6 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
             self.videoInput = vIn
             self.audioInput = aIn
             self.adaptor = ad
-            self.audioSession = capSession
             self.currentURL = url
             self.startWallTime = 0
             self.lastVideoPtsTicks = -1
@@ -177,14 +153,10 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
             self.hasAudioTrack = audioEnabled
             lock.unlock()
 
-            if let sess = capSession {
-                audioQueue.async { sess.startRunning() }
-            }
-
             DispatchQueue.main.async {
                 self.isRecording = true
                 self.elapsedSeconds = 0
-                let audTag = audioEnabled ? "+MIC" : "VID"
+                let audTag = audioEnabled ? "+DSP MIC" : "VID"
                 self.statusMessage = "REC \(width)×\(height) • \(codec.rawValue) (\(audTag))"
                 self.timer?.invalidate()
                 self.timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -220,7 +192,8 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
         ad.append(pixelBuffer, withPresentationTime: pts)
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    /// Appends one mastered broadcast PCM audio buffer from BroadcastAudioEngine synced to wall-clock PTS!
+    func appendAudio(sampleBuffer: CMSampleBuffer) {
         lock.lock()
         defer { lock.unlock() }
         guard hasAudioTrack, startWallTime > 0,
@@ -260,19 +233,13 @@ final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutput
             return
         }
         let aIn = audioInput
-        let sess = audioSession
         let hadVideo = (lastVideoPtsTicks >= 0)
         writer = nil
         videoInput = nil
         audioInput = nil
         adaptor = nil
-        audioSession = nil
         hasAudioTrack = false
         lock.unlock()
-
-        if let sess = sess {
-            audioQueue.async { sess.stopRunning() }
-        }
 
         DispatchQueue.main.async {
             self.isRecording = false

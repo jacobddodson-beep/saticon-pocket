@@ -60,11 +60,12 @@ enum LiveDeskTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// The 5 camera engineering modules (also shown as private sub-diamonds under ◇ CAM in LIVE OS mode!)
+/// The 6 engineering modules (5 camera+audio modules also shown privately under ◇ CAM in LIVE OS mode!)
 enum RigModule: String, CaseIterable, Identifiable {
     case signal  = "SIG"
     case neural  = "ANE"
     case color   = "CLR"
+    case audio   = "AUD"
     case silicon = "VRD"
     case cast    = "REC"
     case net     = "NET"
@@ -72,7 +73,7 @@ enum RigModule: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static var cameraOnlyCases: [RigModule] {
-        [.signal, .neural, .color, .silicon, .cast]
+        [.signal, .neural, .color, .audio, .silicon, .cast]
     }
 
     var indexCode: String {
@@ -80,9 +81,10 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .signal:  return "01"
         case .neural:  return "02"
         case .color:   return "03"
-        case .silicon: return "04"
-        case .cast:    return "05"
-        case .net:     return "06"
+        case .audio:   return "04"
+        case .silicon: return "05"
+        case .cast:    return "06"
+        case .net:     return "07"
         }
     }
 
@@ -93,6 +95,7 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .signal:  return "SIGNAL & OPTICS"
         case .neural:  return "NEURAL OPTICS"
         case .color:   return "COLOR & 3D LUT"
+        case .audio:   return "AUDIO DSP // SM58"
         case .silicon: return "VRD-MC3 SILICON"
         case .cast:    return "INTERNAL REC & CAST"
         case .net:     return "NET // TERMINAL"
@@ -104,6 +107,7 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .signal:  return SaticonFieldGuide.catSignal
         case .neural:  return SaticonFieldGuide.catNeural
         case .color:   return SaticonFieldGuide.catColor
+        case .audio:   return SaticonFieldGuide.catAudio
         case .silicon: return SaticonFieldGuide.catSilicon
         case .cast:    return SaticonFieldGuide.catCast
         case .net:     return SaticonFieldGuide.catNet
@@ -201,16 +205,107 @@ enum SaticonFieldGuide {
     )
 
     static let catNet = FieldNote(
-        code: "SPEC // NET.06",
+        code: "SPEC // NET.07",
         title: "IN-UNIVERSE NET & OS CAST",
-        summary: "Self-contained 2002 web terminal & stream log pad inside SATICON // 83. Browse privately while streaming pure 4:3 tube video, OR flip to OS DESK / SPLIT to composite the live browser + Saticon PiP directly on-air!",
+        summary: "Self-contained 2002 web terminal & stream log pad inside SATICON // 83. Browse privately while streaming pure 4:3 tube video, OR flip to TUBE+WEB / SPLIT to composite the live browser + Saticon directly on-air!",
         bullets: [
             "PRIVATE: only you see the browser",
-            "OS DESK / SPLIT: GPU-composited on-air",
+            "TUBE+WEB / SPLIT: GPU-composited on-air",
             "Never exposes iOS apps or notifications"
         ],
         nodes: ["NET WEB", "METAL OS", "ON-AIR"],
         symbols: ["◎", "⊞", "◉"]
+    )
+
+    static let catAudio = FieldNote(
+        code: "SPEC // AUD.04",
+        title: "PROLOGUE 24L → SM58 DSP",
+        summary: "Unified 48 kHz real-time broadcast channel strip tailored for the vintage Shure Prologue 24L. Feeds mastered, centered mono audio into BOTH Photos recordings & YouTube Live simultaneously!",
+        bullets: [
+            "24 dB/oct HPF kills grip & cable thump",
+            "48 kHz STFT denoiser + SM58 EQ curve",
+            "Harmonic exciter + 0–200ms lip-sync"
+        ],
+        nodes: ["24L MIC", "48k DSP", "SM58 AIR"],
+        symbols: ["◉", "∿", "✦"]
+    )
+
+    static let audioHPF = FieldNote(
+        code: "AUD // HPF",
+        title: "24 dB/OCT RUMBLE FILTER",
+        summary: "Cascaded 4th-order Butterworth high-pass filter first in the chain. Strips low-frequency finger shifts, desk knocks, cable rub, and HVAC hum below your vocal fundamental before downstream DSP reacts.",
+        bullets: [
+            "80–100 Hz ideal for Shure Prologue 24L",
+            "Prevents thumps from tripping compressor",
+            "Zero effect on natural voice warmth"
+        ],
+        nodes: ["40Hz THUMP", "24dB HPF", "CLEAN"],
+        symbols: ["⚡", "⌠", "✓"]
+    )
+
+    static let audioDenoise = FieldNote(
+        code: "AUD // DNR",
+        title: "SPECTRAL & THUMP DENOISE",
+        summary: "Real-time 48 kHz Apple Accelerate STFT Wiener denoiser paired with a low-mid (100–320 Hz) handling-thump impulse suppressor. Tap LEARN ROOM for 0.8s of silence to lock onto copy-shop fans!",
+        bullets: [
+            "Kills mid-band cable & grip bumps",
+            "Tap A19 VOICE ISO for Apple neural mode",
+            "Soft expander quiets pauses naturally"
+        ],
+        nodes: ["STFT 512", "THUMP", "QUIET"],
+        symbols: ["⊞", "⟐", "◎"]
+    )
+
+    static let audioSM58EQ = FieldNote(
+        code: "AUD // EQ",
+        title: "SM58 VOCAL CURVE + GUARD",
+        summary: "Recreates the Shure SM58 frequency profile on a Prologue 24L: cuts boxy 260 Hz low-mids (-3 dB), boosts crisp 4.5 kHz vocal bite (+4 dB), adds 9 kHz air (+2.5 dB), and rolls off above 13.5 kHz to block preamp hiss.",
+        bullets: [
+            "Prologue 24L capsule tops out at 13 kHz",
+            "13.5 kHz guard prevents boosting hiss",
+            "Exact broadcast vocal intelligibility"
+        ],
+        nodes: ["-3@260", "+4@4.5k", "13.5k LPF"],
+        symbols: ["▽", "△", "┐"]
+    )
+
+    static let audioExciter = FieldNote(
+        code: "AUD // EXC",
+        title: "HARMONIC AIR EXCITER",
+        summary: "Because EQ cannot boost frequencies a vintage capsule never captured, this Aphex-style exciter generates warm 8–16 kHz harmonics from your 4–8 kHz voice band for effortless studio sheen.",
+        bullets: [
+            "Synthesizes true crispness past 13 kHz",
+            "Zero hiss amplification on quiet parts",
+            "Sweet spot: 15–30% for natural air"
+        ],
+        nodes: ["4–8 kHz", "HARMONIC", "SHEEN"],
+        symbols: ["∿", "◈", "✦"]
+    )
+
+    static let audioDynamics = FieldNote(
+        code: "AUD // DYN",
+        title: "OPTO COMP, DE-ESS & LIMIT",
+        summary: "Smooth broadcast opto compressor keeps your voice level steady when leaning in/out, a 6.5 kHz dynamic de-esser tames bright 'S' sounds, and a -1.0 dBFS brick-wall limiter prevents clipping forever.",
+        bullets: [
+            "Impossible to clip on YouTube Live",
+            "Survives slamming desk phones down",
+            "Auto-centers Ch1 USB XLR interfaces"
+        ],
+        nodes: ["OPTO 3:1", "DE-ESS", "-1 dBFS"],
+        symbols: ["═", "S", "▮"]
+    )
+
+    static let audioSyncDelay = FieldNote(
+        code: "AUD // SYNC",
+        title: "LIP-SYNC MIC DELAY",
+        summary: "Delays live USB/iPhone mic audio (0–200 ms) so it aligns frame-accurately with the Sony VRD-MC3's MPEG-2 video pipeline on YouTube Live and internal Photos clips.",
+        bullets: [
+            "VRD-MC3 video path is ~80–110 ms",
+            "90 ms default nails broadcast lip-sync",
+            "Set 0 ms if testing with demo bars"
+        ],
+        nodes: ["USB MIC", "+90 ms", "59.94p"],
+        symbols: ["◉", "◷", "▶"]
     )
 
     static let overscan = FieldNote(
@@ -788,17 +883,19 @@ struct SaticonAstrolabeView: View {
     let isLive: Bool
     let isRecording: Bool
     let accent: Color
+    var audioLevel: CGFloat = 0.0
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let phase = t * (isLive || isRecording ? 0.42 : 0.16)
             let ringRot = -t * 0.055 // Glacial counter-rotation (~3.1 deg/sec!)
-            let plumePulse = 0.85 + 0.15 * sin(t * 1.1)
+            let voiceBoost = min(max(audioLevel, 0.0), 1.0)
+            let plumePulse = (0.85 + 0.15 * sin(t * 1.1)) + Double(voiceBoost) * 0.52
 
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                let r = min(size.width, size.height) * 0.38
+                let r = min(size.width, size.height) * (0.38 + 0.025 * voiceBoost)
 
                 // Counter-rotating 360° graduated degree ring (36 ticks!)
                 let rOut = r * 1.18
@@ -1212,6 +1309,60 @@ struct ArchitecturalSwitch: View {
                 }
             }
             Rectangle().fill(CyberTheme.celadon.opacity(0.14)).frame(height: 0.6)
+        }
+    }
+}
+
+/// Live 20-Segment Botanical Plasma Audio Peak & Gain-Reduction Meter (dBFS).
+struct BroadcastVUMeterBar: View {
+    let label: String
+    let dbValue: Float
+    let minDb: Float
+    let maxDb: Float
+    var isGainReduction: Bool = false
+
+    private let segments = 20
+
+    private var litCount: Int {
+        if isGainReduction {
+            let frac = min(max(dbValue / 18.0, 0), 1)
+            return Int(round(frac * Float(segments)))
+        }
+        let span = max(1.0, maxDb - minDb)
+        let frac = min(max((dbValue - minDb) / span, 0), 1)
+        return Int(round(frac * Float(segments)))
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                .foregroundColor(CyberTheme.inkDim)
+                .frame(width: 26, alignment: .leading)
+
+            HStack(spacing: 2) {
+                ForEach(0..<segments, id: \.self) { i in
+                    let isLit: Bool = isGainReduction ? (i >= segments - litCount) : (i < litCount)
+                    let segCol: Color = {
+                        if isGainReduction { return CyberTheme.copper }
+                        if i >= 17 { return CyberTheme.tally }
+                        if i >= 13 { return CyberTheme.copperGlow }
+                        return CyberTheme.mint
+                    }()
+                    Rectangle()
+                        .fill(isLit ? segCol : CyberTheme.pearl.opacity(0.12))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: isLit ? 8 : 5)
+                }
+            }
+            .frame(height: 9)
+
+            Text(isGainReduction
+                 ? (dbValue > 0.2 ? String(format: "-%.1fdB", dbValue) : "0.0dB")
+                 : (dbValue <= minDb + 0.5 ? "-∞" : String(format: "%.0fdB", dbValue)))
+                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .foregroundColor(isGainReduction ? CyberTheme.copper : (dbValue > -3.0 ? CyberTheme.tally : CyberTheme.celadon))
+                .frame(width: 38, alignment: .trailing)
         }
     }
 }

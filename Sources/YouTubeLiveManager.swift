@@ -21,6 +21,7 @@ final class YouTubeLiveManager: ObservableObject {
 
     private var startWallTime: CFTimeInterval = 0
     private var lastPtsTicks: Int64 = -1
+    private var lastAudioPtsTicks: Int64 = -1
     private let lock = NSLock()
     #if canImport(HaishinKit)
     private var connection: RTMPConnection?
@@ -48,13 +49,7 @@ final class YouTubeLiveManager: ObservableObject {
             profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
             maxKeyFrameIntervalDuration: 2
         )
-        if includeMicAudio, let mic = AVCaptureDevice.default(for: .audio) {
-            st.attachAudio(mic) { _, err in
-                if let err = err {
-                    print("[YouTubeLive] Mic attach err: \(err)")
-                }
-            }
-        }
+        st.audioSettings = AudioCodecSettings(bitRate: 128_000)
         st.frameRate = 59.94
 
         lock.lock()
@@ -62,6 +57,7 @@ final class YouTubeLiveManager: ObservableObject {
         self.stream = st
         self.startWallTime = 0
         self.lastPtsTicks = -1
+        self.lastAudioPtsTicks = -1
         self.isStreaming = true
         lock.unlock()
 
@@ -106,6 +102,39 @@ final class YouTubeLiveManager: ObservableObject {
             sampleBufferOut: &sb
         ) == noErr, let sampleBuffer = sb else { return }
         st.append(sampleBuffer)
+        #endif
+    }
+
+    /// Appends mastered 48 kHz broadcast PCM audio from BroadcastAudioEngine synced to YouTube video wall-clock PTS!
+    func appendAudio(sampleBuffer: CMSampleBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isStreaming, includeMicAudio, startWallTime > 0 else { return }
+        #if canImport(HaishinKit)
+        guard let st = stream else { return }
+        let now = CACurrentMediaTime()
+        let elapsed = max(0.0, now - startWallTime)
+        var ticks = Int64(llround(elapsed * 60000.0))
+        if ticks <= lastAudioPtsTicks {
+            ticks = lastAudioPtsTicks + 1
+        }
+        lastAudioPtsTicks = ticks
+        let pts = CMTime(value: ticks, timescale: 60000)
+        var timing = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(sampleBuffer),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid
+        )
+        var retimed: CMSampleBuffer?
+        if CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleBufferOut: &retimed
+        ) == noErr, let outBuf = retimed {
+            st.append(outBuf)
+        }
         #endif
     }
 
