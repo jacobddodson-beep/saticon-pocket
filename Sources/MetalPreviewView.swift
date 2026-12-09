@@ -117,3 +117,89 @@ struct MetalPreviewView: UIViewRepresentable {
         uiView.setNeedsLayout()
     }
 }
+
+/// Uncluttered 4:3 viewfinder with smooth Pinch-to-Zoom (1x..4x), Pan when zoomed,
+/// and Double-Tap (1x <-> 2.2x) critical manual focus check for the 1983 Saticon lens!
+struct ZoomableMetalPreview: View {
+    let coordinator: MetalPreviewCoordinator
+    @Binding var zoomScale: CGFloat
+    @State private var baseScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            MetalPreviewView(coordinator: coordinator)
+                .scaleEffect(zoomScale)
+                .offset(offset)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            let next = min(max(baseScale * value, 1.0), 4.0)
+                            zoomScale = next
+                            if next <= 1.01 {
+                                offset = .zero
+                                lastOffset = .zero
+                            } else {
+                                offset = clampOffset(offset, scale: next, in: geo.size)
+                            }
+                        }
+                        .onEnded { _ in
+                            baseScale = zoomScale
+                            if zoomScale <= 1.03 {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    zoomScale = 1.0
+                                    baseScale = 1.0
+                                    offset = .zero
+                                    lastOffset = .zero
+                                }
+                            } else {
+                                lastOffset = offset
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            guard zoomScale > 1.02 else { return }
+                            let raw = CGSize(
+                                width: lastOffset.width + value.translation.width,
+                                height: lastOffset.height + value.translation.height
+                            )
+                            offset = clampOffset(raw, scale: zoomScale, in: geo.size)
+                        }
+                        .onEnded { _ in
+                            guard zoomScale > 1.02 else { return }
+                            lastOffset = offset
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        if zoomScale > 1.15 {
+                            zoomScale = 1.0
+                            baseScale = 1.0
+                            offset = .zero
+                            lastOffset = .zero
+                        } else {
+                            zoomScale = 2.2
+                            baseScale = 2.2
+                            offset = .zero
+                            lastOffset = .zero
+                        }
+                    }
+                }
+        }
+    }
+
+    private func clampOffset(_ raw: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
+        let maxX = max(0, (size.width * (scale - 1.0)) * 0.5)
+        let maxY = max(0, (size.height * (scale - 1.0)) * 0.5)
+        return CGSize(
+            width: min(max(raw.width, -maxX), maxX),
+            height: min(max(raw.height, -maxY), maxY)
+        )
+    }
+}
