@@ -129,6 +129,7 @@ final class MetalSaticonEngine {
     private var pool: CVPixelBufferPool?
     private var poolWidth: Int = 0
     private var poolHeight: Int = 0
+    private var tubePool: CVPixelBufferPool?
 
     private var frameIdx: Int = 0
     private var outFieldCounter: UInt32 = 0
@@ -250,6 +251,18 @@ final class MetalSaticonEngine {
     }
 
     private func ensurePool(width: Int, height: Int) {
+        if tubePool == nil {
+            let tAttrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 1440,
+                kCVPixelBufferHeightKey as String: 1080,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+            var tp: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, tAttrs as CFDictionary, &tp)
+            self.tubePool = tp
+        }
         guard width != poolWidth || height != poolHeight || pool == nil else { return }
         poolWidth = width
         poolHeight = height
@@ -265,7 +278,15 @@ final class MetalSaticonEngine {
         self.pool = p
     }
 
-    /// Uploads one 720x480i YUV420P frame and produces TWO 59.94p BGRA output frames!
+    /// Output pair per deinterlaced 59.94p field:
+    ///  - `program`: The final broadcast/recording frame (1920x1080 OS Workstation when ON-AIR, else clean 4:3 tube)
+    ///  - `localTube`: Always the clean full-size 4:3 1440x1080 Saticon camera (prevents local double-shrinking!)
+    struct FieldOutput {
+        let program: CVPixelBuffer
+        let localTube: CVPixelBuffer
+    }
+
+    /// Uploads one 720x480i YUV420P frame and produces TWO 59.94p FieldOutput pairs!
     /// In `.auto60p` (Async 60p), Metal NEVER blocks on CoreML — locked 59.94 fps guaranteed!
     func processInterlacedFrame(
         yData: UnsafeRawPointer, yStride: Int,
@@ -274,7 +295,7 @@ final class MetalSaticonEngine {
         uniforms baseUniforms: SaticonUniforms,
         spanRateMode: SpanRateMode = .auto60p,
         compositor: OSCompositorUniforms = OSCompositorUniforms()
-    ) -> [CVPixelBuffer] {
+    ) -> [FieldOutput] {
         let idx = frameIdx
         frameIdx += 1
 
@@ -373,7 +394,7 @@ final class MetalSaticonEngine {
             browserLock.unlock()
         }
 
-        var outputs: [CVPixelBuffer] = []
+        var outputs: [FieldOutput] = []
         var syncField0SpanCvTex: CVMetalTexture? = nil
         var syncField0SpanMtlTex: MTLTexture? = nil
 
@@ -387,13 +408,33 @@ final class MetalSaticonEngine {
             )
             guard let metalCvTex = cvTex, let outTex = CVMetalTextureGetTexture(metalCvTex) else { continue }
 
+            // When OS Compositor is ON-AIR, also wrap a dedicated 1440x1080 CVPixelBuffer for local 4:3 monitoring!
+            var localTubePB: CVPixelBuffer = pixelBuffer
+            var localTubeCvTex: CVMetalTexture? = nil
+            var pass4Target: MTLTexture = outTex
+            if composeActive, let tPool = tubePool {
+                var tpb: CVPixelBuffer?
+                if CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, tPool, &tpb) == kCVReturnSuccess,
+                   let createdTubePB = tpb {
+                    CVMetalTextureCacheCreateTextureFromImage(
+                        kCFAllocatorDefault, cache, createdTubePB, nil, .bgra8Unorm, 1440, 1080, 0, &localTubeCvTex
+                    )
+                    if let tCv = localTubeCvTex, let tMtl = CVMetalTextureGetTexture(tCv) {
+                        localTubePB = createdTubePB
+                        pass4Target = tMtl
+                    } else {
+                        pass4Target = tubeIntermediateTex ?? outTex
+                    }
+                } else {
+                    pass4Target = tubeIntermediateTex ?? outTex
+                }
+            }
+
             let curProgTex = progTex[Int(parity)]
             var uf = u
             uf.fieldParity = parity
             uf.frameIndex = outFieldCounter
             outFieldCounter &+= 1
-
-            let pass4Target: MTLTexture = (composeActive ? (tubeIntermediateTex ?? outTex) : outTex)
 
             if useAsyncSpan {
                 // =========================================================================
@@ -635,7 +676,8 @@ final class MetalSaticonEngine {
                 }
             }
 
-            outputs.append(pixelBuffer)
+            _ = localTubeCvTex
+            outputs.append(FieldOutput(program: pixelBuffer, localTube: localTubePB))
         }
         _ = syncField0SpanCvTex
 

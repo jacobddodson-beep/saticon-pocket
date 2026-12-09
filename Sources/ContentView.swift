@@ -24,8 +24,12 @@ final class SaticonStudioModel: ObservableObject {
     @Published var broadcastMode: OSBroadcastMode = .tubeOnly {
         didSet {
             browser.setLiveCapture(enabled: broadcastMode.isOnAir, engine: engine)
+            if !broadcastMode.isOnAir { previewProgramOutput = false }
         }
     }
+    /// When false (default), local viewfinder stays full-size 4:3 Saticon even while broadcasting TUBE+WEB!
+    /// Tap PGM to peek at the exact 1920x1080 composited YouTube program output.
+    @Published var previewProgramOutput: Bool = false
     @Published var osCrtScanlines: Float = 0.35
     @Published var activePreset: String = "gold"
     @Published var pillarbox16x9: Bool = false {
@@ -183,7 +187,7 @@ final class SaticonStudioModel: ObservableObject {
             comp.crtScanlines = self.osCrtScanlines
             comp.isRecording = self.recorder.isRecording ? 1 : 0
 
-            let outFrames: [CVPixelBuffer] = renderY.withUnsafeBytes { yp in
+            let outFrames: [MetalSaticonEngine.FieldOutput] = renderY.withUnsafeBytes { yp in
                 renderCb.withUnsafeBytes { cbp in
                     renderCr.withUnsafeBytes { crp in
                         eng.processInterlacedFrame(
@@ -198,10 +202,11 @@ final class SaticonStudioModel: ObservableObject {
                 }
             }
 
-            for (fieldIdx, pb) in outFrames.enumerated() {
-                self.previewCoordinator.submit(pb)
-                self.recorder.append(pixelBuffer: pb, fieldOffset: fieldIdx)
-                self.youtube.append(pixelBuffer: pb, fieldOffset: fieldIdx)
+            let showPgm = self.previewProgramOutput && self.broadcastMode.isOnAir
+            for (fieldIdx, field) in outFrames.enumerated() {
+                self.previewCoordinator.submit(showPgm ? field.program : field.localTube)
+                self.recorder.append(pixelBuffer: field.program, fieldOffset: fieldIdx)
+                self.youtube.append(pixelBuffer: field.program, fieldOffset: fieldIdx)
             }
 
             renderFieldCounter += outFrames.count
@@ -355,12 +360,17 @@ final class SaticonStudioModel: ObservableObject {
 // ============================================================================
 struct ContentView: View {
     @StateObject private var studio = SaticonStudioModel()
+    @Namespace private var opticalSpace
 
-    @State private var spineMode: SpineMode = .rig
+    @State private var spineMode: SpineMode = .live
     @State private var openModule: RigModule? = nil
     @State private var liveTab: LiveDeskTab = .tube
     @State private var camSubOpen: Bool = false
-    @State private var webWideFocus: Bool = false
+    @State private var landscapeBladeRatio: CGFloat = 0.34  // Saticon-hero default! Draggable 0.27..0.58
+    @State private var portraitFeedRatio: CGFloat = 0.36    // Almost edge-to-edge 4:3! Draggable 0.22..0.44
+    @State private var isDraggingSplit: Bool = false
+    @State private var rotationSweepPhase: CGFloat = -1.0
+    @State private var lastIsLandscape: Bool? = nil
     @State private var showFieldGuide: Bool = false
     @State private var activeFieldNote: FieldNote = SaticonFieldGuide.overview
     @State private var zoomScale: CGFloat = 1.0
@@ -371,7 +381,9 @@ struct ContentView: View {
     @State private var showLutPicker: Bool = false
 
     private var feedAspect: CGFloat {
-        (studio.pillarbox16x9 || studio.broadcastMode.isOnAir) ? (16.0 / 9.0) : (4.0 / 3.0)
+        (studio.pillarbox16x9 || (studio.broadcastMode.isOnAir && studio.previewProgramOutput))
+            ? (16.0 / 9.0)
+            : (4.0 / 3.0)
     }
 
     /// True whenever a wide content/browsing blade (WEB1, WEB2, CHAT, LOG, or RIG->NET) is currently open.
@@ -400,14 +412,44 @@ struct ContentView: View {
                 } else {
                     BotanicalAtmosphereView(isLive: studio.previewCoordinator.hasFrame)
 
-                    if isLandscape {
-                        landscapeOpticalLayout(size: geo.size)
-                    } else {
-                        portraitOpticalLayout(size: geo.size)
+                    Group {
+                        if isLandscape {
+                            landscapeOpticalLayout(size: geo.size)
+                                .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                        } else {
+                            portraitOpticalLayout(size: geo.size)
+                                .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                        }
+                    }
+                    .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isLandscape)
+
+                    // Seamless 2002 diagonal celadon optical prism sweep on screen rotation!
+                    if rotationSweepPhase > -0.9 && rotationSweepPhase < 1.9 {
+                        LinearGradient(
+                            colors: [.clear, CyberTheme.celadon.opacity(0.22), CyberTheme.pearl.opacity(0.18), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: max(geo.size.width, geo.size.height) * 0.45)
+                        .rotationEffect(.degrees(18))
+                        .offset(x: (rotationSweepPhase - 0.5) * max(geo.size.width, geo.size.height) * 1.4)
+                        .allowsHitTesting(false)
                     }
                 }
             }
             .statusBarHidden(isLandscape || isFullScreen)
+            .onChange(of: isLandscape) { _, nowLandscape in
+                if lastIsLandscape != nil && lastIsLandscape != nowLandscape {
+                    rotationSweepPhase = -0.8
+                    withAnimation(.easeInOut(duration: 0.48)) {
+                        rotationSweepPhase = 1.85
+                    }
+                }
+                lastIsLandscape = nowLandscape
+            }
+            .onAppear {
+                lastIsLandscape = isLandscape
+            }
         }
         .preferredColorScheme(.dark)
         .onChange(of: studio.youtube.isStreaming) { _, streaming in
@@ -640,45 +682,64 @@ struct ContentView: View {
 
         let bladeW: CGFloat = {
             if contentOpen {
-                if showFieldGuide { return min(340, size.width * 0.37) }
-                return webWideFocus ? min(510, size.width * 0.54) : min(348, size.width * 0.37)
+                if showFieldGuide { return min(320, size.width * 0.35) }
+                return min(max(size.width * landscapeBladeRatio, 240), size.width * 0.58)
             }
-            return showFieldGuide ? min(234, size.width * 0.25) : min(258, size.width * 0.29)
+            return showFieldGuide ? min(226, size.width * 0.24) : min(248, size.width * 0.28)
         }()
-        let rightW: CGFloat = showFieldGuide ? min(214, size.width * 0.23) : (hasBlade ? 104 : 156)
+        let rightW: CGFloat = showFieldGuide ? min(210, size.width * 0.23) : (hasBlade ? 98 : 150)
 
         return HStack(spacing: 0) {
-            // LEFT WING: Living Diamond Spine + Optional Private ◇ CAM Sub-Strip + Frosted Blade
-            HStack(spacing: 4) {
+            // LEFT WING: Slim 58pt Living Diamond Spine + Optional ◇ CAM Sub-Strip + Frosted Blade
+            HStack(spacing: 3) {
                 landscapeVerticalSpine
-                    .frame(width: 68)
-                    .padding(.vertical, 12)
+                    .frame(width: 58)
+                    .padding(.vertical, 10)
                     .padding(.leading, 8)
 
-                // Private Backstage ◇ CAM Sub-Diamond Strip (only when ◇ CAM tapped in LIVE OS mode!)
                 if spineMode == .live && camSubOpen {
                     landscapeCamSubSpine
-                        .frame(width: 44)
-                        .padding(.vertical, 16)
+                        .frame(width: 42)
+                        .padding(.vertical, 12)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
 
                 if hasBlade {
                     activeBladeView
                         .frame(width: bladeW)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 11)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
 
-            // CENTER: 100% UNCLUTTERED, PINCH-TO-ZOOM SATICON HERO FEED!
-            Spacer(minLength: 6)
+            // Draggable Copper Split Handle when browsing in Landscape (double-tap to reset balance!)
+            if contentOpen && !showFieldGuide {
+                CopperSplitHandle(isVertical: true, isDragging: isDraggingSplit)
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { g in
+                                isDraggingSplit = true
+                                let deltaRatio = g.translation.width / max(1, size.width)
+                                landscapeBladeRatio = min(max(landscapeBladeRatio + deltaRatio * 0.55, 0.27), 0.58)
+                            }
+                            .onEnded { _ in isDraggingSplit = false }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            landscapeBladeRatio = 0.34
+                        }
+                    }
+            }
+
+            // CENTER: Almost-Edge-to-Edge 4:3 SATICON HERO FEED (nice 10pt green conservatory edge showing!)
+            Spacer(minLength: 4)
             unclutteredViewfinder(isLandscape: true)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxHeight: size.height - 24)
-                .padding(.vertical, 12)
+                .frame(maxHeight: size.height - 20)
+                .matchedGeometryEffect(id: "saticon_viewfinder", in: opticalSpace)
+                .padding(.vertical, 10)
                 .padding(.trailing, showRightWing ? 0 : 12)
-            Spacer(minLength: 4)
+            Spacer(minLength: showRightWing ? 4 : 0)
 
             // RIGHT WING: Opposite-Side Spec Plate OR Resting Kinetic Astrolabe (auto-hidden when browsing!)
             if showRightWing {
@@ -689,13 +750,13 @@ struct ContentView: View {
                                 showFieldGuide = false
                             }
                         }
-                        .padding(.vertical, 14)
-                        .padding(.trailing, 12)
+                        .padding(.vertical, 11)
+                        .padding(.trailing, 10)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                     } else {
                         landscapeRightAstrolabeWing(compact: hasBlade)
-                            .padding(.vertical, 14)
-                            .padding(.trailing, 14)
+                            .padding(.vertical, 12)
+                            .padding(.trailing, 12)
                     }
                 }
                 .frame(width: rightW)
@@ -984,16 +1045,37 @@ struct ContentView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-            // 2. Pure 4:3 (or 16:9 ON-AIR OS) Pinch-to-Zoom Feed — docks cleanly when browsing!
+            // 2. Almost-Edge-to-Edge 4:3 Saticon Feed (nice 12pt green conservatory edge showing!)
             unclutteredViewfinder(isLandscape: false)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: isContentBladeOpen ? 204 : .infinity)
+                .frame(maxWidth: .infinity, maxHeight: isContentBladeOpen ? max(195, size.height * portraitFeedRatio) : .infinity)
+                .matchedGeometryEffect(id: "saticon_viewfinder", in: opticalSpace)
                 .padding(.horizontal, 12)
+
+            // Draggable horizontal copper split handle when browsing in Portrait (double-tap to snap!)
+            if isContentBladeOpen {
+                CopperSplitHandle(isVertical: false, isDragging: isDraggingSplit)
+                    .padding(.top, 2)
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { g in
+                                isDraggingSplit = true
+                                let deltaRatio = g.translation.height / max(1, size.height)
+                                portraitFeedRatio = min(max(portraitFeedRatio + deltaRatio * 0.60, 0.22), 0.44)
+                            }
+                            .onEnded { _ in isDraggingSplit = false }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            portraitFeedRatio = 0.36
+                        }
+                    }
+            }
 
             // 3. Horizontal Living Swipeable Diamond Spine
             portraitHorizontalSpine
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
+                .padding(.top, isContentBladeOpen ? 4 : 10)
                 .padding(.bottom, 6)
 
             // 3b. Private ◇ CAM Sub-Diamond Row (only when ◇ CAM expanded in LIVE OS mode!)
@@ -1836,13 +1918,29 @@ struct ContentView: View {
                             .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.8))
                     }
 
-                    // 1-Tap Local Screen Size Swap (Saticon Big <-> Web Wide!)
+                    // 1-Tap PGM Peek (switches local viewfinder between full 4:3 Saticon and 16:9 ON-AIR Program!)
+                    if studio.broadcastMode.isOnAir {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                studio.previewProgramOutput.toggle()
+                            }
+                        }) {
+                            Text(studio.previewProgramOutput ? "PGM ON" : "PGM")
+                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .foregroundColor(studio.previewProgramOutput ? .white : CyberTheme.tally)
+                                .padding(.horizontal, 6).padding(.vertical, 4.5)
+                                .background(studio.previewProgramOutput ? CyberTheme.tally : CyberTheme.voidBg.opacity(0.55))
+                                .overlay(Rectangle().stroke(CyberTheme.tally, lineWidth: 0.8))
+                        }
+                    }
+
+                    // 1-Tap Local Screen Size Swap (Saticon Hero <-> Web Wide!)
                     Button(action: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            webWideFocus.toggle()
+                            landscapeBladeRatio = (landscapeBladeRatio > 0.44) ? 0.34 : 0.54
                         }
                     }) {
-                        Text(webWideFocus ? "⇄ TUBE" : "⇄ WIDE")
+                        Text(landscapeBladeRatio > 0.44 ? "⇄ TUBE" : "⇄ WIDE")
                             .font(.system(size: 8, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.copperGlow)
                             .padding(.horizontal, 6).padding(.vertical, 4.5)

@@ -513,12 +513,12 @@ struct BotanicalAtmosphereView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let drift = CGFloat(sin(t * 0.22) * 12.0)
-            let breezeA = sin(t * 0.55) * 3.8 + sin(t * 1.15) * 1.4
-            let breezeB = sin(t * 0.48 + 1.9) * 3.6 + sin(t * 1.05 + 0.7) * 1.3
-            let ginkgoTiltA = sin(t * 0.62 + 0.8) * 3.2
-            let ginkgoTiltB = sin(t * 0.52 + 2.4) * 3.0
-            let grainStep = Int(t * 8.0) & 7
+            let drift = CGFloat(sin(t * 0.24) * 16.0)
+            let breezeA = sin(t * 0.58) * 5.2 + sin(t * 1.18) * 1.8
+            let breezeB = sin(t * 0.50 + 1.9) * 4.8 + sin(t * 1.08 + 0.7) * 1.6
+            let ginkgoTiltA = sin(t * 0.65 + 0.8) * 4.5
+            let ginkgoTiltB = sin(t * 0.54 + 2.4) * 4.0
+            let grainStep = Int(t * 9.0) & 7
             let gx = CGFloat((grainStep * 37) % 128)
             let gy = CGFloat((grainStep * 53) % 128)
 
@@ -558,10 +558,10 @@ struct BotanicalAtmosphereView: View {
 
                     // 2. Slowly drifting diagonal celadon & sun-mist prism shafts
                     let shafts: [(CGFloat, CGFloat, CGFloat, Double)] = [
-                        (-0.07, 0.14, 0.16, 0.10 * breatheGlow),
-                        ( 0.06, 0.19, 0.11, 0.06 * breatheGlow),
-                        ( 0.72, 0.93, 0.18, 0.11 * breatheGlow),
-                        ( 0.85, 1.04, 0.12, 0.07 * breatheGlow)
+                        (-0.07, 0.15, 0.17, 0.14 * breatheGlow),
+                        ( 0.06, 0.20, 0.11, 0.08 * breatheGlow),
+                        ( 0.72, 0.94, 0.19, 0.15 * breatheGlow),
+                        ( 0.85, 1.05, 0.12, 0.09 * breatheGlow)
                     ]
                     for (x0f, x1f, sl, a) in shafts {
                         var p = Path()
@@ -621,20 +621,25 @@ struct BotanicalAtmosphereView: View {
                         Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.86, y: h * 0.93 + CGFloat(sin(t * 0.65)) * 2.2), scale: 46, angleDeg: -122 + ginkgoTiltA)
                     }
 
-                    // 6. 14 Whisper-Faint Luminous Rising Dust / Phosphor Motes (strictly in outer margins!)
-                    for m in 0..<14 {
+                    // 6. 18 Luminous Soft-Glow Rising Dust / Pollen Motes (Retina-visible in outer margins!)
+                    for m in 0..<18 {
                         let mf = Double(m)
-                        let sideX: Double = (m % 2 == 0) ? (0.04 + (mf * 0.031).truncatingRemainder(dividingBy: 0.18))
-                                                         : (0.78 + (mf * 0.037).truncatingRemainder(dividingBy: 0.18))
-                        let mx = w * CGFloat(sideX) + CGFloat(sin(t * (0.28 + mf * 0.03) + mf * 1.9)) * 7.0
-                        let yPhase = (0.13 * mf + t * (0.014 + 0.002 * Double(m % 5))).truncatingRemainder(dividingBy: 1.0)
+                        let sideX: Double = (m % 2 == 0) ? (0.03 + (mf * 0.029).truncatingRemainder(dividingBy: 0.20))
+                                                         : (0.76 + (mf * 0.033).truncatingRemainder(dividingBy: 0.21))
+                        let mx = w * CGFloat(sideX) + CGFloat(sin(t * (0.34 + mf * 0.03) + mf * 1.9)) * 9.0
+                        let yPhase = (0.11 * mf + t * (0.018 + 0.0025 * Double(m % 5))).truncatingRemainder(dividingBy: 1.0)
                         let my = h * CGFloat(1.0 - yPhase)
-                        let pulse = 0.25 + 0.75 * (0.5 + 0.5 * sin(t * 1.2 + mf * 1.4))
-                        let rMote: CGFloat = (m % 3 == 0) ? 1.8 : 1.2
+                        let pulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.45 + mf * 1.4))
+                        let rCore: CGFloat = (m % 3 == 0) ? 2.4 : 1.7
+                        let rHalo: CGFloat = rCore * 3.0
                         let mCol = (m % 4 == 0) ? CyberTheme.copperGlow : CyberTheme.celadon
                         ctx.fill(
-                            Path(ellipseIn: CGRect(x: mx - rMote, y: my - rMote, width: rMote * 2, height: rMote * 2)),
-                            with: .color(mCol.opacity(0.32 * pulse))
+                            Path(ellipseIn: CGRect(x: mx - rHalo, y: my - rHalo, width: rHalo * 2, height: rHalo * 2)),
+                            with: .color(mCol.opacity(0.14 * pulse))
+                        )
+                        ctx.fill(
+                            Path(ellipseIn: CGRect(x: mx - rCore, y: my - rCore, width: rCore * 2, height: rCore * 2)),
+                            with: .color(mCol.opacity(0.55 * pulse))
                         )
                     }
 
@@ -669,13 +674,13 @@ struct BotanicalAtmosphereView: View {
                     ctx.stroke(crosses, with: .color(CyberTheme.copper.opacity(0.55)), lineWidth: 0.85)
                 }
 
-                // 9. Living Fine Optical Paper / Film Grain Overlay (~8 Hz subtle organic phase shimmer!)
+                // 9. Living Fine Optical Paper / Film Grain Overlay (~9 Hz organic analog shimmer!)
                 Image(uiImage: OpticalGrainCache.tileImage)
                     .resizable(resizingMode: .tile)
                     .offset(x: -gx, y: -gy)
                     .padding(-128)
                     .blendMode(.overlay)
-                    .opacity(0.085)
+                    .opacity(0.125)
             }
         }
         .ignoresSafeArea()
@@ -864,7 +869,8 @@ struct SaticonAstrolabeView: View {
     }
 }
 
-/// Kinetic Diamond Spine Node — gently breathes when active with an expanding echo-diamond halo!
+/// Kinetic Diamond Spine Node — active diamond pulses with an expanding echo-diamond halo,
+/// and idle diamonds gently breathe & shimmer along the optical spine!
 struct LivingDiamondNode: View {
     let selected: Bool
     let accent: Color
@@ -873,27 +879,60 @@ struct LivingDiamondNode: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let breathe = 1.0 + 0.08 * sin(t * 2.1 + phaseOffset)
-            let echo = (t * 0.34 + phaseOffset * 0.2).truncatingRemainder(dividingBy: 1.0)
-            let idleTilt = sin(t * 0.75 + phaseOffset) * 4.5
+            let breathe = 1.0 + 0.11 * sin(t * 2.3 + phaseOffset)
+            let idleBreathe = 1.0 + 0.07 * sin(t * 1.4 + phaseOffset)
+            let echo = (t * 0.42 + phaseOffset * 0.2).truncatingRemainder(dividingBy: 1.0)
+            let idleTilt = sin(t * 0.95 + phaseOffset) * 7.5
 
             ZStack {
                 if selected {
                     DiamondShape()
-                        .stroke(accent.opacity((1.0 - echo) * 0.55), lineWidth: 0.9)
-                        .frame(width: 12 + CGFloat(echo) * 14, height: 12 + CGFloat(echo) * 14)
+                        .stroke(accent.opacity((1.0 - echo) * 0.72), lineWidth: 1.1)
+                        .frame(width: 12 + CGFloat(echo) * 16, height: 12 + CGFloat(echo) * 16)
                 }
                 DiamondShape()
                     .fill(selected ? accent : CyberTheme.deepInk)
-                    .frame(width: selected ? 12 : 8.5, height: selected ? 12 : 8.5)
+                    .frame(width: selected ? 12.5 : 8.5, height: selected ? 12.5 : 8.5)
                     .overlay(
-                        DiamondShape().stroke(selected ? CyberTheme.pearl : CyberTheme.copper.opacity(0.85), lineWidth: 1)
+                        DiamondShape().stroke(selected ? CyberTheme.pearl : CyberTheme.copper.opacity(0.92), lineWidth: 1.05)
                     )
-                    .scaleEffect(selected ? CGFloat(breathe) : 1.0)
+                    .scaleEffect(selected ? CGFloat(breathe) : CGFloat(idleBreathe))
                     .rotationEffect(.degrees(selected ? 0 : idleTilt))
             }
         }
         .frame(width: 24, height: 24)
+    }
+}
+
+/// Razor-sleek draggable copper split handle (`⋮` in Landscape / `⋯` in Portrait) for resizing Web vs Saticon!
+struct CopperSplitHandle: View {
+    let isVertical: Bool
+    let isDragging: Bool
+
+    var body: some View {
+        ZStack {
+            if isVertical {
+                Rectangle()
+                    .fill(isDragging ? CyberTheme.mint.opacity(0.65) : CyberTheme.copperDim)
+                    .frame(width: 1, height: 64)
+                VStack(spacing: 4) {
+                    Circle().fill(isDragging ? CyberTheme.mint : CyberTheme.copperGlow).frame(width: 2.5, height: 2.5)
+                    DiamondShape().fill(isDragging ? CyberTheme.mint : CyberTheme.copper).frame(width: 6, height: 6)
+                    Circle().fill(isDragging ? CyberTheme.mint : CyberTheme.copperGlow).frame(width: 2.5, height: 2.5)
+                }
+            } else {
+                Rectangle()
+                    .fill(isDragging ? CyberTheme.mint.opacity(0.65) : CyberTheme.copperDim)
+                    .frame(width: 68, height: 1)
+                HStack(spacing: 5) {
+                    Circle().fill(isDragging ? CyberTheme.mint : CyberTheme.copperGlow).frame(width: 2.5, height: 2.5)
+                    DiamondShape().fill(isDragging ? CyberTheme.mint : CyberTheme.copper).frame(width: 6, height: 6)
+                    Circle().fill(isDragging ? CyberTheme.mint : CyberTheme.copperGlow).frame(width: 2.5, height: 2.5)
+                }
+            }
+        }
+        .frame(width: isVertical ? 16 : 90, height: isVertical ? 96 : 16)
+        .contentShape(Rectangle())
     }
 }
 
