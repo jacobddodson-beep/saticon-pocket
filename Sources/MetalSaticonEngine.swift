@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreVideo
 import Foundation
 import Metal
@@ -43,25 +44,37 @@ struct SaticonUniforms {
     var outHeight: Int32 = 1080
 }
 
-/// Pacing mode for Apple Neural Engine 2xLiveActionV1_SPAN on 59.94p deinterlaced video.
+/// Swift mirror of `OSCompositorUniforms` in SaticonMetalShaders.metal (exact 4-byte aligned layout match!).
+struct OSCompositorUniforms {
+    var mode: Int32 = 0          // 0 = Pure Tube, 1 = OS Desk (Browser Main + Tube PiP), 2 = Split 50/50
+    var crtScanlines: Float = 0.35
+    var hasBrowserTex: Int32 = 0
+    var isRecording: Int32 = 0
+    var frameIndex: UInt32 = 0
+    var outWidth: Int32 = 1440
+    var outHeight: Int32 = 1080
+    var browserW: Int32 = 0
+    var browserH: Int32 = 0
+}
+
+/// Pacing mode for A19 Pro 2xLiveActionV1_SPAN.
+/// Default `.async60p` runs CoreML on a dedicated background `neuralQueue` so Metal ALWAYS stays locked at 59.94 fps!
 enum SpanRateMode: Int, CaseIterable, Identifiable {
-    case auto60p  = 0  // Runs SPAN on both fields when ANE < 10 ms, else Smart 30p+60p motion-adaptive
-    case smart30p = 1  // Runs SPAN once per interlaced frame + motion-adaptive 59.94p on Field 1 (coolest / locked 60p)
-    case force60p = 2  // Always runs SPAN on both fields (every 16.68 ms)
+    case auto60p  = 0  // Lock-free Async 60p: Metal renders at 59.94 fps ALWAYS, SPAN updates continuously off-thread!
+    case smart30p = 1  // Sync 30p+60p: Waits for Field 0 SPAN, motion-masks Field 1
+    case force60p = 2  // Sync Force 60p: Runs SPAN synchronously on both fields (benchmark mode)
 
     var id: Int { rawValue }
     var shortLabel: String {
         switch self {
-        case .auto60p:  return "Auto 60p"
-        case .smart30p: return "Smart 60p"
+        case .auto60p:  return "Async 60p"
+        case .smart30p: return "Sync 30p"
         case .force60p: return "Force 60p"
         }
     }
 }
 
-/// Real-time 59.94 fps Metal + Apple Neural Engine Pipeline:
-/// 720x480i YUV420P -> 3D Comb + YCbCr MCTF + Ikegami CCU -> CoreML 2xLiveActionV1_SPAN ->
-/// Real Saticon Tube Grain + Color Grade + .cube 3D LUT -> 1440x1080 (or 1920x1080) BGRA CVPixelBuffer.
+/// Real-time LOCKED 59.94 fps Metal + Asynchronous A19 Pro Neural Engine + In-Universe OS Broadcast Compositor!
 final class MetalSaticonEngine {
     static let inW = 720
     static let inH = 480
@@ -77,6 +90,7 @@ final class MetalSaticonEngine {
     private let p3Deint: MTLComputePipelineState
     private let p3bExport: MTLComputePipelineState
     private let p4Grade: MTLComputePipelineState
+    private let p5Compose: MTLComputePipelineState
 
     private var yTex: [MTLTexture] = []
     private var cbTex: [MTLTexture] = []
@@ -85,11 +99,32 @@ final class MetalSaticonEngine {
     private var fusedTex: [MTLTexture] = []
     private var progTex: [MTLTexture] = []
     private var dummySpanTex: MTLTexture!
-    private var spanInPB: CVPixelBuffer?
-    private var spanInCvTex: CVMetalTexture?
-    private var spanInMetalTex: MTLTexture?
-    private var lut: CubeLUTLoader.LoadedLUT
+    private var dummyBrowserTex: MTLTexture!
 
+    // Double-buffered async neural pipeline resources (zero contention between Metal 59.94p & CoreML!)
+    private let neuralQueue = DispatchQueue(label: "com.saticon.ane.async", qos: .userInteractive)
+    private let neuralLock = NSLock()
+    private var spanInPBs: [CVPixelBuffer] = []
+    private var spanInCvTexs: [CVMetalTexture] = []
+    private var spanInMetalTexs: [MTLTexture] = []
+    private var spanRefProgTexs: [MTLTexture] = []   // 720x480 luma reference for motion-adaptive mask
+    private var readySpanCvTexs: [CVMetalTexture?] = [nil, nil]
+    private var readySpanMtlTexs: [MTLTexture?] = [nil, nil]
+    private var activeSpanSlot: Int = 0
+    private var hasReadySpan: Bool = false
+    private var isNeuralBusy: Bool = false
+    private var asyncNeuralCounter: Int = 0
+    private var asyncNeuralStart: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private(set) var asyncNeuralHz: Double = 0.0
+
+    // OS Broadcast Compositor resources (live WKWebView snapshot -> Metal texture + intermediate 4:3 tube texture)
+    private let browserLock = NSLock()
+    private var browserTex: MTLTexture?
+    private var browserTexW: Int = 0
+    private var browserTexH: Int = 0
+    private var tubeIntermediateTex: MTLTexture?
+
+    private var lut: CubeLUTLoader.LoadedLUT
     private var textureCache: CVMetalTextureCache?
     private var pool: CVPixelBufferPool?
     private var poolWidth: Int = 0
@@ -100,7 +135,6 @@ final class MetalSaticonEngine {
     private var cleanFlip: Int = 0
     private var fusedFlip: Int = 0
 
-    /// True whenever the most recent interlaced frame ran ANE SPAN on both fields (full 59.94p ANE).
     private(set) var lastFrameRanDualFieldSpan: Bool = false
 
     init?() {
@@ -111,7 +145,8 @@ final class MetalSaticonEngine {
               let f2 = lib.makeFunction(name: "pass2_mctf_guided"),
               let f3 = lib.makeFunction(name: "pass3_deinterlace"),
               let f3b = lib.makeFunction(name: "pass3b_export_span"),
-              let f4 = lib.makeFunction(name: "pass4_upscale_grade") else {
+              let f4 = lib.makeFunction(name: "pass4_upscale_grade"),
+              let f5 = lib.makeFunction(name: "pass5_os_compositor") else {
             return nil
         }
         self.device = dev
@@ -122,6 +157,7 @@ final class MetalSaticonEngine {
             self.p3Deint   = try dev.makeComputePipelineState(function: f3)
             self.p3bExport = try dev.makeComputePipelineState(function: f3b)
             self.p4Grade   = try dev.makeComputePipelineState(function: f4)
+            self.p5Compose = try dev.makeComputePipelineState(function: f5)
         } catch {
             print("[MetalSaticonEngine] Pipeline init error: \(error)")
             return nil
@@ -137,10 +173,13 @@ final class MetalSaticonEngine {
             cleanTex.append(make2D(Self.inW, Self.inH, .rgba16Float, [.shaderRead, .shaderWrite]))
             fusedTex.append(make2D(Self.inW, Self.inH, .rgba16Float, [.shaderRead, .shaderWrite]))
             progTex.append(make2D(Self.inW, Self.inH, .rgba16Float, [.shaderRead, .shaderWrite]))
+            spanRefProgTexs.append(make2D(Self.inW, Self.inH, .rgba16Float, [.shaderRead, .shaderWrite]))
         }
         dummySpanTex = make2D(2, 2, .bgra8Unorm, [.shaderRead])
+        dummyBrowserTex = make2D(2, 2, .rgba8Unorm, [.shaderRead])
+        tubeIntermediateTex = make2D(1440, 1080, .bgra8Unorm, [.shaderRead, .shaderWrite])
 
-        // Allocate reusable zero-copy IOSurface-backed 480x360 BGRA CVPixelBuffer for CoreML A19 Pro SPAN
+        // Allocate 2 reusable zero-copy IOSurface-backed 480x360 BGRA CVPixelBuffers for async CoreML SPAN
         let sInW = SPANCoreMLEngine.inW
         let sInH = SPANCoreMLEngine.inH
         let inAttrs: [String: Any] = [
@@ -150,21 +189,22 @@ final class MetalSaticonEngine {
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
-        var pb: CVPixelBuffer?
-        if CVPixelBufferCreate(kCFAllocatorDefault, sInW, sInH, kCVPixelFormatType_32BGRA, inAttrs as CFDictionary, &pb) == kCVReturnSuccess,
-           let createdPB = pb, let cache = textureCache {
-            var cvT: CVMetalTexture?
-            CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault, cache, createdPB, nil, .bgra8Unorm, sInW, sInH, 0, &cvT
-            )
-            if let wrapped = cvT, let mtl = CVMetalTextureGetTexture(wrapped) {
-                self.spanInPB = createdPB
-                self.spanInCvTex = wrapped
-                self.spanInMetalTex = mtl
+        if let cache = textureCache {
+            for _ in 0..<2 {
+                var pb: CVPixelBuffer?
+                if CVPixelBufferCreate(kCFAllocatorDefault, sInW, sInH, kCVPixelFormatType_32BGRA, inAttrs as CFDictionary, &pb) == kCVReturnSuccess,
+                   let createdPB = pb {
+                    var cvT: CVMetalTexture?
+                    CVMetalTextureCacheCreateTextureFromImage(
+                        kCFAllocatorDefault, cache, createdPB, nil, .bgra8Unorm, sInW, sInH, 0, &cvT
+                    )
+                    if let wrapped = cvT, let mtl = CVMetalTextureGetTexture(wrapped) {
+                        spanInPBs.append(createdPB)
+                        spanInCvTexs.append(wrapped)
+                        spanInMetalTexs.append(mtl)
+                    }
+                }
             }
-        }
-        if self.spanInMetalTex == nil {
-            self.spanInMetalTex = make2D(sInW, sInH, .bgra8Unorm, [.shaderRead, .shaderWrite])
         }
     }
 
@@ -172,6 +212,31 @@ final class MetalSaticonEngine {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: w, height: h, mipmapped: false)
         d.usage = usage
         return device.makeTexture(descriptor: d)!
+    }
+
+    /// Uploads a live WKWebView CGImage snapshot into a reusable Metal texture for the ON-AIR OS Broadcast Compositor!
+    func updateBrowserSnapshot(_ cgImage: CGImage) {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 8, h > 8 else { return }
+
+        let bpr = w * 4
+        var raw = [UInt8](repeating: 0, count: bpr * h)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else {
+            return
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        browserLock.lock()
+        if browserTex == nil || browserTexW != w || browserTexH != h {
+            browserTex = make2D(w, h, .rgba8Unorm, [.shaderRead])
+            browserTexW = w
+            browserTexH = h
+        }
+        browserTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+        browserLock.unlock()
     }
 
     func loadCubeLUT(url: URL) throws -> String {
@@ -200,13 +265,15 @@ final class MetalSaticonEngine {
         self.pool = p
     }
 
-    /// Uploads one 720x480i YUV420P frame and produces TWO 59.94p BGRA output frames (Top Field + Bottom Field)!
+    /// Uploads one 720x480i YUV420P frame and produces TWO 59.94p BGRA output frames!
+    /// In `.auto60p` (Async 60p), Metal NEVER blocks on CoreML — locked 59.94 fps guaranteed!
     func processInterlacedFrame(
         yData: UnsafeRawPointer, yStride: Int,
         cbData: UnsafeRawPointer, cbStride: Int,
         crData: UnsafeRawPointer, crStride: Int,
         uniforms baseUniforms: SaticonUniforms,
-        spanRateMode: SpanRateMode = .auto60p
+        spanRateMode: SpanRateMode = .auto60p,
+        compositor: OSCompositorUniforms = OSCompositorUniforms()
     ) -> [CVPixelBuffer] {
         let idx = frameIdx
         frameIdx += 1
@@ -230,10 +297,12 @@ final class MetalSaticonEngine {
             crTex[c0].replace(region: regC, mipmapLevel: 0, withBytes: crData, bytesPerRow: crStride)
         }
 
-        let outW = Int(baseUniforms.outWidth)
+        let composeActive = (compositor.mode != 0)
+        // When OS Broadcast Compositor is ON, always output 16:9 widescreen 1920x1080 workstation!
+        let outW = composeActive ? 1920 : Int(baseUniforms.outWidth)
         let outH = Int(baseUniforms.outHeight)
         ensurePool(width: outW, height: outH)
-        guard let pool = pool, let cache = textureCache, let spanInTex = spanInMetalTex else { return [] }
+        guard let pool = pool, let cache = textureCache else { return [] }
 
         let curClean = cleanFlip
         let prevClean = 1 - curClean
@@ -245,33 +314,23 @@ final class MetalSaticonEngine {
 
         var u = baseUniforms
         u.lutSize = Float(lut.size)
-        let wantSpan = (u.bypass == 0) && (u.spanEnabled != 0) && (u.spanBlend > 0.001) && spanEngine.isReady && (spanInPB != nil)
-
-        // Decide whether Field 1 also runs fresh ANE SPAN or smart-reuses Field 0's SPAN with motion mask
-        let runDualFieldSpan: Bool
-        if !wantSpan {
-            runDualFieldSpan = false
-        } else {
-            switch spanRateMode {
-            case .force60p:
-                runDualFieldSpan = true
-            case .smart30p:
-                runDualFieldSpan = false
-            case .auto60p:
-                // Full 59.94p SPAN automatically whenever A19 Pro finishes in < 13.5 ms/field!
-                let avg = spanEngine.avgInferenceMs
-                runDualFieldSpan = (avg > 0.01 && avg < 13.5)
-            }
+        if composeActive {
+            // Pass 4 renders clean 4:3 1440x1080 into tubeIntermediateTex, then Pass 5 composites 1920x1080!
+            u.outWidth = 1440
+            u.outHeight = 1080
         }
-        lastFrameRanDualFieldSpan = runDualFieldSpan
+
+        let wantSpan = (u.bypass == 0) && (u.spanEnabled != 0) && (u.spanBlend > 0.001) && spanEngine.isReady && (spanInPBs.count >= 2)
+        let useAsyncSpan = wantSpan && (spanRateMode == .auto60p)
+        lastFrameRanDualFieldSpan = (wantSpan && spanRateMode == .force60p)
 
         let tg = MTLSize(width: 16, height: 16, depth: 1)
         let gridIn = MTLSize(width: (Self.inW + 15) / 16, height: (Self.inH + 15) / 16, depth: 1)
         let gridSpanIn = MTLSize(width: (SPANCoreMLEngine.inW + 15) / 16, height: (SPANCoreMLEngine.inH + 15) / 16, depth: 1)
+        let gridTube = MTLSize(width: (Int(u.outWidth) + 15) / 16, height: (Int(u.outHeight) + 15) / 16, depth: 1)
         let gridOut = MTLSize(width: (outW + 15) / 16, height: (outH + 15) / 16, depth: 1)
 
-        // Pass 1 (3D Comb) + Pass 2 (YCbCr MCTF + Ikegami Chroma Deblock + CfL) once per interlaced frame.
-        // No CPU waitUntilCompleted needed here — Metal's serial queue orders Pass 3 directly behind Pass 2!
+        // Pass 1 (3D Comb) + Pass 2 (YCbCr MCTF + Ikegami Chroma Deblock + CfL)
         guard let cmdPre = queue.makeCommandBuffer() else { return [] }
         if let enc = cmdPre.makeComputeCommandEncoder() {
             enc.setComputePipelineState(p1Comb)
@@ -296,10 +355,27 @@ final class MetalSaticonEngine {
         }
         cmdPre.commit()
 
-        // Produce 2 progressive 59.94p output frames (Top Field #0, Bottom Field #1)
+        // Snapshot latest browser texture if OS Compositor is active
+        var boundBrowserTex: MTLTexture = dummyBrowserTex
+        var compU = compositor
+        compU.outWidth = Int32(outW)
+        compU.outHeight = Int32(outH)
+        if composeActive {
+            browserLock.lock()
+            if let bTex = browserTex, browserTexW > 4, browserTexH > 4 {
+                boundBrowserTex = bTex
+                compU.hasBrowserTex = 1
+                compU.browserW = Int32(browserTexW)
+                compU.browserH = Int32(browserTexH)
+            } else {
+                compU.hasBrowserTex = 0
+            }
+            browserLock.unlock()
+        }
+
         var outputs: [CVPixelBuffer] = []
-        var field0SpanCvTex: CVMetalTexture? = nil
-        var field0SpanMtlTex: MTLTexture? = nil
+        var syncField0SpanCvTex: CVMetalTexture? = nil
+        var syncField0SpanMtlTex: MTLTexture? = nil
 
         for parity: Int32 in [0, 1] {
             var pb: CVPixelBuffer?
@@ -311,81 +387,48 @@ final class MetalSaticonEngine {
             )
             guard let metalCvTex = cvTex, let outTex = CVMetalTextureGetTexture(metalCvTex) else { continue }
 
-            let curProgTex  = progTex[Int(parity)]
-            let prevProgTex = progTex[0] // Field 0's deinterlaced luma for Field 1 motion mask
-
+            let curProgTex = progTex[Int(parity)]
             var uf = u
             uf.fieldParity = parity
             uf.frameIndex = outFieldCounter
             outFieldCounter &+= 1
 
-            let runSpanThisField = wantSpan && (parity == 0 || runDualFieldSpan)
+            let pass4Target: MTLTexture = (composeActive ? (tubeIntermediateTex ?? outTex) : outTex)
 
-            if runSpanThisField, let inPB = spanInPB {
-                // Pass 3 (Deinterlace + Ikegami DTL) + Pass 3b (480x360 crisp BGRA export for CoreML SPAN)
-                guard let cmdDeint = queue.makeCommandBuffer() else { continue }
-                if let enc = cmdDeint.makeComputeCommandEncoder() {
-                    enc.setComputePipelineState(p3Deint)
-                    enc.setTexture(fusedTex[curFused], index: 0)
-                    enc.setTexture(fusedTex[idx == 0 ? curFused : prevFused], index: 1)
-                    enc.setTexture(curProgTex, index: 2)
-                    enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
-                    enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
+            if useAsyncSpan {
+                // =========================================================================
+                // LOCK-FREE ASYNC 60P PATH: Metal NEVER waits for CoreML!
+                // 1) If neuralQueue is idle on Field 0, export 480x360 + ref luma & kick
+                //    background CoreML asynchronously via GPU completion handler!
+                // 2) Immediately blend latest completed readySpanTex with motion-adaptive mask!
+                // =========================================================================
+                var kickWriteSlot: Int? = nil
+                var readSpanTex: MTLTexture = dummySpanTex
+                var readRefTex: MTLTexture = curProgTex
+                var hasSpan: Int32 = 0
 
-                    enc.setComputePipelineState(p3bExport)
-                    enc.setTexture(curProgTex, index: 0)
-                    enc.setTexture(spanInTex, index: 1)
-                    enc.dispatchThreadgroups(gridSpanIn, threadsPerThreadgroup: tg)
-                    enc.endEncoding()
+                neuralLock.lock()
+                if parity == 0 && !isNeuralBusy {
+                    isNeuralBusy = true
+                    kickWriteSlot = 1 - activeSpanSlot
                 }
-                cmdDeint.commit()
-                cmdDeint.waitUntilCompleted()
+                if hasReadySpan, let readyMtl = readySpanMtlTexs[activeSpanSlot] {
+                    readSpanTex = readyMtl
+                    readRefTex = spanRefProgTexs[activeSpanSlot]
+                    hasSpan = 1
+                }
+                neuralLock.unlock()
 
-                var boundSpanTex: MTLTexture = dummySpanTex
-                var spanOutCvTex: CVMetalTexture? = nil
-                uf.hasSpanTex = 0
-                uf.spanReusedField = 0
+                uf.hasSpanTex = hasSpan
+                uf.spanReusedField = hasSpan // Always protect fast motion against async neural latency!
 
-                if let outPB = spanEngine.upscale(pixelBuffer: inPB) {
-                    let sW = CVPixelBufferGetWidth(outPB)
-                    let sH = CVPixelBufferGetHeight(outPB)
-                    CVMetalTextureCacheCreateTextureFromImage(
-                        kCFAllocatorDefault, cache, outPB, nil, .bgra8Unorm, sW, sH, 0, &spanOutCvTex
-                    )
-                    if let sCv = spanOutCvTex, let sMtl = CVMetalTextureGetTexture(sCv) {
-                        boundSpanTex = sMtl
-                        uf.hasSpanTex = 1
-                        if parity == 0 {
-                            field0SpanCvTex = sCv
-                            field0SpanMtlTex = sMtl
-                        }
+                guard let cmdField = queue.makeCommandBuffer() else {
+                    if kickWriteSlot != nil {
+                        neuralLock.lock(); isNeuralBusy = false; neuralLock.unlock()
                     }
+                    continue
                 }
 
-                // Pass 4: SPAN Blend + Real Saticon Tube Grain + Ikegami 3x3 Matrix + Grade + .cube LUT -> 1440x1080
-                guard let cmdPost = queue.makeCommandBuffer() else { continue }
-                if let enc = cmdPost.makeComputeCommandEncoder() {
-                    enc.setComputePipelineState(p4Grade)
-                    enc.setTexture(curProgTex, index: 0)
-                    enc.setTexture(lut.texture, index: 1)
-                    enc.setTexture(boundSpanTex, index: 2)
-                    enc.setTexture(outTex, index: 3)
-                    enc.setTexture(prevProgTex, index: 4)
-                    enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
-                    enc.dispatchThreadgroups(gridOut, threadsPerThreadgroup: tg)
-                    enc.endEncoding()
-                }
-                cmdPost.commit()
-                cmdPost.waitUntilCompleted()
-                _ = spanOutCvTex
-            } else {
-                // Fast Single-Command-Buffer Path (SPAN off OR Field 1 smart-reusing Field 0's SPAN with motion mask!)
-                let reuseSpan = (parity == 1) && wantSpan && (field0SpanMtlTex != nil)
-                let boundSpanTex: MTLTexture = reuseSpan ? (field0SpanMtlTex ?? dummySpanTex) : dummySpanTex
-                uf.hasSpanTex = reuseSpan ? 1 : 0
-                uf.spanReusedField = reuseSpan ? 1 : 0
-
-                guard let cmdField = queue.makeCommandBuffer() else { continue }
                 if let enc = cmdField.makeComputeCommandEncoder() {
                     enc.setComputePipelineState(p3Deint)
                     enc.setTexture(fusedTex[curFused], index: 0)
@@ -394,23 +437,207 @@ final class MetalSaticonEngine {
                     enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                     enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
 
+                    if let wSlot = kickWriteSlot {
+                        enc.memoryBarrier(scope: .textures)
+                        enc.setComputePipelineState(p3bExport)
+                        enc.setTexture(curProgTex, index: 0)
+                        enc.setTexture(spanInMetalTexs[wSlot], index: 1)
+                        enc.dispatchThreadgroups(gridSpanIn, threadsPerThreadgroup: tg)
+                    }
+
+                    enc.memoryBarrier(scope: .textures)
                     enc.setComputePipelineState(p4Grade)
                     enc.setTexture(curProgTex, index: 0)
                     enc.setTexture(lut.texture, index: 1)
-                    enc.setTexture(boundSpanTex, index: 2)
-                    enc.setTexture(outTex, index: 3)
-                    enc.setTexture(prevProgTex, index: 4)
+                    enc.setTexture(readSpanTex, index: 2)
+                    enc.setTexture(pass4Target, index: 3)
+                    enc.setTexture(readRefTex, index: 4)
                     enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
-                    enc.dispatchThreadgroups(gridOut, threadsPerThreadgroup: tg)
+                    enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
+
+                    if composeActive {
+                        enc.memoryBarrier(scope: .textures)
+                        var cu = compU
+                        cu.frameIndex = uf.frameIndex
+                        enc.setComputePipelineState(p5Compose)
+                        enc.setTexture(pass4Target, index: 0)
+                        enc.setTexture(boundBrowserTex, index: 1)
+                        enc.setTexture(outTex, index: 2)
+                        enc.setBytes(&cu, length: MemoryLayout<OSCompositorUniforms>.stride, index: 0)
+                        enc.dispatchThreadgroups(gridOut, threadsPerThreadgroup: tg)
+                    }
                     enc.endEncoding()
                 }
+
+                // Copy Field 0's deinterlaced luma into spanRefProgTexs[wSlot] (0.02 ms GPU blit!)
+                if let wSlot = kickWriteSlot, let blit = cmdField.makeBlitCommandEncoder() {
+                    blit.copy(
+                        from: curProgTex, sourceSlice: 0, sourceLevel: 0,
+                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                        sourceSize: MTLSize(width: Self.inW, height: Self.inH, depth: 1),
+                        to: spanRefProgTexs[wSlot], destinationSlice: 0, destinationLevel: 0,
+                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                    )
+                    blit.endEncoding()
+                }
+
                 cmdField.commit()
                 cmdField.waitUntilCompleted()
+
+                // Now GPU export is guaranteed finished -> dispatch CoreML completely off the 59.94p render thread!
+                if let wSlot = kickWriteSlot {
+                    let inPB = spanInPBs[wSlot]
+                    neuralQueue.async { [weak self] in
+                        guard let self = self else { return }
+                        var newCv: CVMetalTexture? = nil
+                        var newMtl: MTLTexture? = nil
+                        if let outPB = self.spanEngine.upscale(pixelBuffer: inPB, slot: wSlot),
+                           let tCache = self.textureCache {
+                            let sW = CVPixelBufferGetWidth(outPB)
+                            let sH = CVPixelBufferGetHeight(outPB)
+                            CVMetalTextureCacheCreateTextureFromImage(
+                                kCFAllocatorDefault, tCache, outPB, nil, .bgra8Unorm, sW, sH, 0, &newCv
+                            )
+                            if let c = newCv { newMtl = CVMetalTextureGetTexture(c) }
+                        }
+                        self.neuralLock.lock()
+                        if let c = newCv, let m = newMtl {
+                            self.readySpanCvTexs[wSlot] = c
+                            self.readySpanMtlTexs[wSlot] = m
+                            self.activeSpanSlot = wSlot
+                            self.hasReadySpan = true
+                        }
+                        self.isNeuralBusy = false
+                        self.asyncNeuralCounter += 1
+                        let now = CFAbsoluteTimeGetCurrent()
+                        if now - self.asyncNeuralStart >= 1.0 {
+                            self.asyncNeuralHz = Double(self.asyncNeuralCounter) / (now - self.asyncNeuralStart)
+                            self.asyncNeuralCounter = 0
+                            self.asyncNeuralStart = now
+                        }
+                        self.neuralLock.unlock()
+                    }
+                }
+            } else {
+                // =========================================================================
+                // SYNC PATH (SPAN OFF, Sync 30p, or Benchmark Force 60p)
+                // =========================================================================
+                let runSyncSpanThisField = wantSpan && (parity == 0 || spanRateMode == .force60p)
+
+                if runSyncSpanThisField {
+                    let inPB = spanInPBs[0]
+                    guard let cmdDeint = queue.makeCommandBuffer() else { continue }
+                    if let enc = cmdDeint.makeComputeCommandEncoder() {
+                        enc.setComputePipelineState(p3Deint)
+                        enc.setTexture(fusedTex[curFused], index: 0)
+                        enc.setTexture(fusedTex[idx == 0 ? curFused : prevFused], index: 1)
+                        enc.setTexture(curProgTex, index: 2)
+                        enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
+                        enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
+
+                        enc.setComputePipelineState(p3bExport)
+                        enc.setTexture(curProgTex, index: 0)
+                        enc.setTexture(spanInMetalTexs[0], index: 1)
+                        enc.dispatchThreadgroups(gridSpanIn, threadsPerThreadgroup: tg)
+                        enc.endEncoding()
+                    }
+                    cmdDeint.commit()
+                    cmdDeint.waitUntilCompleted()
+
+                    var boundSpanTex: MTLTexture = dummySpanTex
+                    var spanOutCvTex: CVMetalTexture? = nil
+                    uf.hasSpanTex = 0
+                    uf.spanReusedField = 0
+
+                    if let outPB = spanEngine.upscale(pixelBuffer: inPB, slot: 0) {
+                        let sW = CVPixelBufferGetWidth(outPB)
+                        let sH = CVPixelBufferGetHeight(outPB)
+                        CVMetalTextureCacheCreateTextureFromImage(
+                            kCFAllocatorDefault, cache, outPB, nil, .bgra8Unorm, sW, sH, 0, &spanOutCvTex
+                        )
+                        if let sCv = spanOutCvTex, let sMtl = CVMetalTextureGetTexture(sCv) {
+                            boundSpanTex = sMtl
+                            uf.hasSpanTex = 1
+                            if parity == 0 {
+                                syncField0SpanCvTex = sCv
+                                syncField0SpanMtlTex = sMtl
+                            }
+                        }
+                    }
+
+                    guard let cmdPost = queue.makeCommandBuffer() else { continue }
+                    if let enc = cmdPost.makeComputeCommandEncoder() {
+                        enc.setComputePipelineState(p4Grade)
+                        enc.setTexture(curProgTex, index: 0)
+                        enc.setTexture(lut.texture, index: 1)
+                        enc.setTexture(boundSpanTex, index: 2)
+                        enc.setTexture(pass4Target, index: 3)
+                        enc.setTexture(progTex[0], index: 4)
+                        enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
+                        enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
+
+                        if composeActive {
+                            enc.memoryBarrier(scope: .textures)
+                            var cu = compU
+                            cu.frameIndex = uf.frameIndex
+                            enc.setComputePipelineState(p5Compose)
+                            enc.setTexture(pass4Target, index: 0)
+                            enc.setTexture(boundBrowserTex, index: 1)
+                            enc.setTexture(outTex, index: 2)
+                            enc.setBytes(&cu, length: MemoryLayout<OSCompositorUniforms>.stride, index: 0)
+                            enc.dispatchThreadgroups(gridOut, threadsPerThreadgroup: tg)
+                        }
+                        enc.endEncoding()
+                    }
+                    cmdPost.commit()
+                    cmdPost.waitUntilCompleted()
+                    _ = spanOutCvTex
+                } else {
+                    let reuseSpan = (parity == 1) && wantSpan && (syncField0SpanMtlTex != nil)
+                    let boundSpanTex: MTLTexture = reuseSpan ? (syncField0SpanMtlTex ?? dummySpanTex) : dummySpanTex
+                    uf.hasSpanTex = reuseSpan ? 1 : 0
+                    uf.spanReusedField = reuseSpan ? 1 : 0
+
+                    guard let cmdField = queue.makeCommandBuffer() else { continue }
+                    if let enc = cmdField.makeComputeCommandEncoder() {
+                        enc.setComputePipelineState(p3Deint)
+                        enc.setTexture(fusedTex[curFused], index: 0)
+                        enc.setTexture(fusedTex[idx == 0 ? curFused : prevFused], index: 1)
+                        enc.setTexture(curProgTex, index: 2)
+                        enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
+                        enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
+
+                        enc.memoryBarrier(scope: .textures)
+                        enc.setComputePipelineState(p4Grade)
+                        enc.setTexture(curProgTex, index: 0)
+                        enc.setTexture(lut.texture, index: 1)
+                        enc.setTexture(boundSpanTex, index: 2)
+                        enc.setTexture(pass4Target, index: 3)
+                        enc.setTexture(progTex[0], index: 4)
+                        enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
+                        enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
+
+                        if composeActive {
+                            enc.memoryBarrier(scope: .textures)
+                            var cu = compU
+                            cu.frameIndex = uf.frameIndex
+                            enc.setComputePipelineState(p5Compose)
+                            enc.setTexture(pass4Target, index: 0)
+                            enc.setTexture(boundBrowserTex, index: 1)
+                            enc.setTexture(outTex, index: 2)
+                            enc.setBytes(&cu, length: MemoryLayout<OSCompositorUniforms>.stride, index: 0)
+                            enc.dispatchThreadgroups(gridOut, threadsPerThreadgroup: tg)
+                        }
+                        enc.endEncoding()
+                    }
+                    cmdField.commit()
+                    cmdField.waitUntilCompleted()
+                }
             }
 
             outputs.append(pixelBuffer)
         }
-        _ = field0SpanCvTex // Keep Field 0 CVMetalTexture alive until Field 1 GPU pass completes
+        _ = syncField0SpanCvTex
 
         return outputs
     }

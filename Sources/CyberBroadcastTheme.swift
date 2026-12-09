@@ -30,13 +30,14 @@ enum CyberTheme {
     static let inkDim      = Color(red: 0.596, green: 0.761, blue: 0.706) // #98C2B4
 }
 
-/// The 5 categorical modules along the luminous diamond spine.
+/// The 6 categorical modules along the luminous diamond spine.
 enum RigModule: String, CaseIterable, Identifiable {
     case signal  = "SIG"
     case neural  = "ANE"
     case color   = "CLR"
     case silicon = "VRD"
     case cast    = "REC"
+    case net     = "NET"
 
     var id: String { rawValue }
 
@@ -47,6 +48,7 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .color:   return "03"
         case .silicon: return "04"
         case .cast:    return "05"
+        case .net:     return "06"
         }
     }
 
@@ -59,6 +61,7 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .color:   return "COLOR & 3D LUT"
         case .silicon: return "VRD-MC3 SILICON"
         case .cast:    return "INTERNAL REC & CAST"
+        case .net:     return "NET // TERMINAL"
         }
     }
 
@@ -69,6 +72,7 @@ enum RigModule: String, CaseIterable, Identifiable {
         case .color:   return SaticonFieldGuide.catColor
         case .silicon: return SaticonFieldGuide.catSilicon
         case .cast:    return SaticonFieldGuide.catCast
+        case .net:     return SaticonFieldGuide.catNet
         }
     }
 }
@@ -160,6 +164,19 @@ enum SaticonFieldGuide {
         ],
         nodes: ["METAL", "PHOTOS", "YT LIVE"],
         symbols: ["◈", "●", "◉"]
+    )
+
+    static let catNet = FieldNote(
+        code: "SPEC // NET.06",
+        title: "IN-UNIVERSE NET & OS CAST",
+        summary: "Self-contained 2002 web terminal & stream log pad inside SATICON // 83. Browse privately while streaming pure 4:3 tube video, OR flip to OS DESK / SPLIT to composite the live browser + Saticon PiP directly on-air!",
+        bullets: [
+            "PRIVATE: only you see the browser",
+            "OS DESK / SPLIT: GPU-composited on-air",
+            "Never exposes iOS apps or notifications"
+        ],
+        nodes: ["NET WEB", "METAL OS", "ON-AIR"],
+        symbols: ["◎", "⊞", "◉"]
     )
 
     static let overscan = FieldNote(

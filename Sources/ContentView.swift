@@ -13,6 +13,7 @@ final class SaticonStudioModel: ObservableObject {
     var hardware = VRDHardwareController()
     var recorder = MasterRecorder()
     var youtube  = YouTubeLiveManager()
+    var browser  = InUniverseBrowserModel()
     private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
@@ -20,6 +21,12 @@ final class SaticonStudioModel: ObservableObject {
     @Published var spanComputeTarget: SpanComputeTarget = .ane {
         didSet { engine?.spanEngine.setComputeTarget(spanComputeTarget) }
     }
+    @Published var broadcastMode: OSBroadcastMode = .tubeOnly {
+        didSet {
+            browser.setLiveCapture(enabled: broadcastMode.isOnAir, engine: engine)
+        }
+    }
+    @Published var osCrtScanlines: Float = 0.35
     @Published var activePreset: String = "gold"
     @Published var pillarbox16x9: Bool = false {
         didSet { uniforms.outWidth = pillarbox16x9 ? 1920 : 1440 }
@@ -67,6 +74,36 @@ final class SaticonStudioModel: ObservableObject {
         recorder.isRecording || youtube.isStreaming
     }
 
+    var opticalModeTag: String {
+        if uniforms.bypass != 0 { return "[RAW]" }
+        if uniforms.spanEnabled == 0 || uniforms.spanBlend <= 0.001 { return "[CCU]" }
+        return "[ANE]"
+    }
+
+    var opticalModeColor: Color {
+        if uniforms.bypass != 0 { return CyberTheme.copper }
+        if uniforms.spanEnabled == 0 || uniforms.spanBlend <= 0.001 { return CyberTheme.jade }
+        return CyberTheme.mint
+    }
+
+    /// Instant 3-way A/B switch: RAW Tube -> Metal CCU (0% AI, 59.94p) -> Async Neural SPAN (59.94p)!
+    func cycleOpticalMode() {
+        if uniforms.bypass != 0 {
+            uniforms.bypass = 0
+            uniforms.spanEnabled = 0
+        } else if uniforms.spanEnabled == 0 {
+            uniforms.bypass = 0
+            uniforms.spanEnabled = 1
+        } else {
+            uniforms.bypass = 1
+            uniforms.spanEnabled = 0
+        }
+    }
+
+    var activeOutputWidth: Int {
+        broadcastMode.isOnAir ? 1920 : Int(uniforms.outWidth)
+    }
+
     init() {
         let dev = engine?.device ?? MTLCreateSystemDefaultDevice()!
         self.previewCoordinator = MetalPreviewCoordinator(device: dev)
@@ -75,6 +112,7 @@ final class SaticonStudioModel: ObservableObject {
         hardware.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         youtube.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        browser.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         wirePipeline()
         receiver.start(port: 5000)
     }
@@ -140,6 +178,10 @@ final class SaticonStudioModel: ObservableObject {
 
             let u = self.uniforms
             let mode = self.spanRateMode
+            var comp = OSCompositorUniforms()
+            comp.mode = Int32(self.broadcastMode.rawValue)
+            comp.crtScanlines = self.osCrtScanlines
+            comp.isRecording = self.recorder.isRecording ? 1 : 0
 
             let outFrames: [CVPixelBuffer] = renderY.withUnsafeBytes { yp in
                 renderCb.withUnsafeBytes { cbp in
@@ -149,7 +191,8 @@ final class SaticonStudioModel: ObservableObject {
                             cbData: cbp.baseAddress!, cbStride: 360,
                             crData: crp.baseAddress!, crStride: 360,
                             uniforms: u,
-                            spanRateMode: mode
+                            spanRateMode: mode,
+                            compositor: comp
                         )
                     }
                 }
@@ -174,15 +217,17 @@ final class SaticonStudioModel: ObservableObject {
                 frameLock.unlock()
 
                 let ms = eng.spanEngine.avgInferenceMs
-                let dual = eng.lastFrameRanDualFieldSpan
+                let hz = eng.asyncNeuralHz
                 let label = eng.spanEngine.computeLabel
                 let summary: String
                 if !eng.spanEngine.isReady {
                     summary = "LANCZOS ONLY"
                 } else if u.spanEnabled == 0 || u.bypass != 0 {
                     summary = "\(label) IDLE"
+                } else if mode == .auto60p && ms > 0.01 {
+                    summary = String(format: "%@ %.1fms • ASYNC %.0fHz", label, ms, hz)
                 } else if ms > 0.01 {
-                    summary = String(format: "%@  %.1f ms  •  %@", label, ms, dual ? "DUAL 60P" : "SMART 60P")
+                    summary = String(format: "%@ %.1fms • %@", label, ms, mode == .force60p ? "FORCE 60P" : "SYNC 30P")
                 } else {
                     summary = "\(label) READY"
                 }
@@ -202,7 +247,7 @@ final class SaticonStudioModel: ObservableObject {
             recorder.stopRecording()
         } else {
             recorder.startRecording(
-                width: Int(uniforms.outWidth),
+                width: activeOutputWidth,
                 height: Int(uniforms.outHeight),
                 codec: recordCodec
             )
@@ -219,12 +264,12 @@ final class SaticonStudioModel: ObservableObject {
             openCastDrawerIfEmpty()
         } else {
             youtube.startStream(
-                width: Int(uniforms.outWidth),
+                width: activeOutputWidth,
                 height: Int(uniforms.outHeight)
             )
             if recorder.autoRecordWithStream && !recorder.isRecording {
                 recorder.startRecording(
-                    width: Int(uniforms.outWidth),
+                    width: activeOutputWidth,
                     height: Int(uniforms.outHeight),
                     codec: recordCodec
                 )
@@ -322,7 +367,7 @@ struct ContentView: View {
     @State private var showLutPicker: Bool = false
 
     private var feedAspect: CGFloat {
-        studio.pillarbox16x9 ? (16.0 / 9.0) : (4.0 / 3.0)
+        (studio.pillarbox16x9 || studio.broadcastMode.isOnAir) ? (16.0 / 9.0) : (4.0 / 3.0)
     }
 
     var body: some View {
@@ -471,8 +516,11 @@ struct ContentView: View {
     // ========================================================================
     private func landscapeOpticalLayout(size: CGSize) -> some View {
         let hasBlade = (openModule != nil)
-        let bladeW: CGFloat = showFieldGuide ? min(234, size.width * 0.25) : min(258, size.width * 0.29)
-        let rightW: CGFloat = showFieldGuide ? min(218, size.width * 0.24) : (hasBlade ? 104 : 156)
+        let isNetOpen = (openModule == .net)
+        let bladeW: CGFloat = isNetOpen
+            ? min(490, size.width * 0.52)
+            : (showFieldGuide ? min(234, size.width * 0.25) : min(258, size.width * 0.29))
+        let rightW: CGFloat = showFieldGuide ? min(214, size.width * 0.23) : (isNetOpen ? 86 : (hasBlade ? 104 : 156))
 
         return HStack(spacing: 0) {
             // LEFT WING: Floating Diamond Spine Rail + Optional Chamfered Frosted Blade
@@ -538,7 +586,7 @@ struct ContentView: View {
 
                 Spacer(minLength: 4)
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(RigModule.allCases) { mod in
                         let sel = (openModule == mod)
                         Button(action: { selectModule(mod) }) {
@@ -717,10 +765,10 @@ struct ContentView: View {
 
                     Spacer(minLength: 2)
 
-                    Button(action: { studio.uniforms.bypass = (studio.uniforms.bypass == 0) ? 1 : 0 }) {
-                        Text(studio.uniforms.bypass == 0 ? "[GPU]" : "[RAW]")
+                    Button(action: { studio.cycleOpticalMode() }) {
+                        Text(studio.opticalModeTag)
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(studio.uniforms.bypass == 0 ? CyberTheme.mint : CyberTheme.copper)
+                            .foregroundColor(studio.opticalModeColor)
                     }
                 }
                 .padding(.top, 2)
@@ -740,10 +788,10 @@ struct ContentView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-            // 2. Pure 4:3 Pinch-to-Zoom Saticon Feed inside delicate corner brackets
+            // 2. Pure 4:3 (or 16:9 ON-AIR OS) Pinch-to-Zoom Feed — docks compactly when NET browser is open!
             unclutteredViewfinder(isLandscape: false)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: openModule == .net ? 168 : .infinity)
                 .padding(.horizontal, 12)
 
             // 3. Horizontal Luminous Swipeable Diamond Spine
@@ -828,10 +876,10 @@ struct ContentView: View {
                     .frame(width: 22, height: 22)
             }
 
-            Button(action: { studio.uniforms.bypass = (studio.uniforms.bypass == 0) ? 1 : 0 }) {
-                Text(studio.uniforms.bypass == 0 ? "[GPU]" : "[RAW]")
+            Button(action: { studio.cycleOpticalMode() }) {
+                Text(studio.opticalModeTag)
                     .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .foregroundColor(studio.uniforms.bypass == 0 ? CyberTheme.mint : CyberTheme.copper)
+                    .foregroundColor(studio.opticalModeColor)
             }
 
             Button(action: { studio.toggleRecording() }) {
@@ -1054,6 +1102,7 @@ struct ContentView: View {
             case .color:   return CyberTheme.mint
             case .silicon: return CyberTheme.copper
             case .cast:    return studio.isLiveOrRec ? CyberTheme.tally : CyberTheme.copper
+            case .net:     return studio.broadcastMode.isOnAir ? CyberTheme.tally : CyberTheme.jade
             }
         }()
 
@@ -1067,7 +1116,9 @@ struct ContentView: View {
                 }
             }
         ) {
-            if mod == .cast && showChatSubpanel {
+            if mod == .net {
+                netTerminalBladeBody
+            } else if mod == .cast && showChatSubpanel {
                 chatSubpanelView
             } else {
                 BotanicalScrollView {
@@ -1078,6 +1129,7 @@ struct ContentView: View {
                         case .color:   colorBladeBody
                         case .silicon: siliconBladeBody
                         case .cast:    castBladeBody
+                        case .net:     EmptyView()
                         }
                     }
                     .padding(11)
@@ -1194,7 +1246,7 @@ struct ContentView: View {
                         VStack(spacing: 2) {
                             HStack(spacing: 3) {
                                 if sel { DiamondShape().fill(CyberTheme.jade).frame(width: 5, height: 5) }
-                                Text(m == .auto60p ? "AUTO" : (m == .smart30p ? "SMART" : "FORCE"))
+                                Text(m == .auto60p ? "ASYNC" : (m == .smart30p ? "SYNC" : "FORCE"))
                                     .font(.system(size: 9, weight: sel ? .heavy : .semibold, design: .monospaced))
                                     .foregroundColor(sel ? CyberTheme.jade : CyberTheme.inkDim)
                             }
@@ -1437,6 +1489,154 @@ struct ContentView: View {
                 get: { Float(studio.youtube.bitrateMbps) },
                 set: { studio.youtube.bitrateMbps = Double($0) }
             ), range: 3...15, pct: false, suffix: " Mbps", accent: CyberTheme.tally, note: SaticonFieldGuide.streaming)
+        }
+    }
+
+    // MARK: 06 — IN-UNIVERSE 2002 NET TERMINAL + ON-AIR OS BROADCAST + LOG PAD!
+    private var netTerminalBladeBody: some View {
+        VStack(spacing: 0) {
+            // 1. ON-AIR Broadcast Safety Strip (PRIVATE vs OS DESK vs SPLIT) + CRT Web + LOG Pad
+            HStack(spacing: 5) {
+                ForEach(OSBroadcastMode.allCases) { m in
+                    let sel = (studio.broadcastMode == m)
+                    let col: Color = m.isOnAir ? CyberTheme.tally : CyberTheme.mint
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            studio.broadcastMode = m
+                        }
+                    }) {
+                        HStack(spacing: 3) {
+                            if sel && m.isOnAir {
+                                Circle().fill(Color.white).frame(width: 5, height: 5)
+                            }
+                            Text(m.shortLabel)
+                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        }
+                        .foregroundColor(sel ? (m.isOnAir ? .white : CyberTheme.deepInk) : CyberTheme.inkDim)
+                        .padding(.horizontal, 7).padding(.vertical, 5)
+                        .background(sel ? col : CyberTheme.voidBg.opacity(0.55))
+                        .overlay(Rectangle().stroke(sel ? col : CyberTheme.celadon.opacity(0.24), lineWidth: 0.8))
+                    }
+                }
+
+                Spacer(minLength: 2)
+
+                Button(action: { studio.browser.botanicalWebTint.toggle() }) {
+                    Text("CRT")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(studio.browser.botanicalWebTint ? CyberTheme.deepInk : CyberTheme.jade)
+                        .padding(.horizontal, 6).padding(.vertical, 5)
+                        .background(studio.browser.botanicalWebTint ? CyberTheme.jade : CyberTheme.voidBg.opacity(0.55))
+                        .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.8))
+                }
+
+                Button(action: { studio.browser.showLogPad.toggle() }) {
+                    Text(studio.browser.showLogPad ? "WEB" : "LOG")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(studio.browser.showLogPad ? CyberTheme.deepInk : CyberTheme.copperGlow)
+                        .padding(.horizontal, 6).padding(.vertical, 5)
+                        .background(studio.browser.showLogPad ? CyberTheme.copper : CyberTheme.voidBg.opacity(0.55))
+                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                }
+
+                SpecQuestionBadge(active: showFieldGuide && activeFieldNote == SaticonFieldGuide.catNet) {
+                    inspectNote(SaticonFieldGuide.catNet)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(CyberTheme.voidBg.opacity(0.50))
+
+            if studio.browser.showLogPad {
+                // In-Universe Stream Field Notes Scratchpad (auto-saved!)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("// STREAM LOG PAD  (PRIVATE SCRATCHPAD — AUTO-SAVED)")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(CyberTheme.copperGlow)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 6)
+
+                    TextEditor(text: $studio.browser.logPadText)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(CyberTheme.ink)
+                        .scrollContentBackground(.hidden)
+                        .background(CyberTheme.voidBg.opacity(0.65))
+                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                        .padding(8)
+                }
+            } else {
+                // 2. 2002 Terminal Address Bar (Back / Fwd / Reload / URL or Search)
+                HStack(spacing: 5) {
+                    Button(action: { studio.browser.goBack() }) {
+                        Text("◂")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(studio.browser.canGoBack ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
+                            .frame(width: 22, height: 24)
+                    }
+                    Button(action: { studio.browser.goForward() }) {
+                        Text("▸")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(studio.browser.canGoForward ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
+                            .frame(width: 22, height: 24)
+                    }
+                    Button(action: { studio.browser.reload() }) {
+                        Text("↻")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(CyberTheme.copperGlow)
+                            .frame(width: 22, height: 24)
+                    }
+
+                    TextField("URL or search...", text: $studio.browser.urlInput)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(CyberTheme.ink)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .onSubmit { studio.browser.navigate(to: studio.browser.urlInput) }
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .background(CyberTheme.voidBg.opacity(0.75))
+                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+
+                    Button(action: { studio.browser.navigate(to: studio.browser.urlInput) }) {
+                        Text("GO")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(CyberTheme.deepInk)
+                            .padding(.horizontal, 7).padding(.vertical, 5)
+                            .background(CyberTheme.jade)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+
+                // 3. One-Tap Quick Portal Bookmarks Strip
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(studio.browser.bookmarks) { bm in
+                            Button(action: { studio.browser.navigate(to: bm.url) }) {
+                                Text(bm.label)
+                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                    .foregroundColor(CyberTheme.celadon)
+                                    .padding(.horizontal, 7).padding(.vertical, 3.5)
+                                    .background(CyberTheme.voidBg.opacity(0.55))
+                                    .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .padding(.bottom, 5)
+
+                // Subtle 1.5pt mint loading hairline
+                Rectangle()
+                    .fill(studio.browser.isLoading ? CyberTheme.mint : CyberTheme.copperDim.opacity(0.45))
+                    .frame(height: 1.5)
+
+                // 4. Persistent Live WebView (never reloads when switching tabs!)
+                PersistentWebViewHost(webView: studio.browser.webView)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(4)
+            }
         }
     }
 

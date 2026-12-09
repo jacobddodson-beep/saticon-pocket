@@ -28,6 +28,7 @@ enum SpanComputeTarget: Int, CaseIterable, Identifiable {
 
 /// Zero-copy A19 Pro runner for `SPAN2xLiveAction.mlmodelc`
 /// (2xLiveActionV1_SPAN W8A16: 480x360 BGRA CVPixelBuffer -> 960x720 BGRA CVPixelBuffer).
+/// Supports double-buffered asynchronous background inference (`neuralQueue`) so Metal NEVER waits!
 final class SPANCoreMLEngine {
     static let inW  = 480
     static let inH  = 360
@@ -37,8 +38,8 @@ final class SPANCoreMLEngine {
     private let lock = NSLock()
     private var modelURL: URL?
     private var model: MLModel?
-    private var outputPB: CVPixelBuffer?
-    private let predOptions = MLPredictionOptions()
+    private var outputPBs: [CVPixelBuffer] = []
+    private var predOptions: [MLPredictionOptions] = []
 
     private(set) var isReady: Bool = false
     private(set) var statusLabel: String = "SPAN Loading..."
@@ -48,12 +49,12 @@ final class SPANCoreMLEngine {
     private(set) var lastInferenceMs: Double = 0.0
 
     init() {
-        allocateOutputBacking()
+        allocateOutputBackings()
         resolveModelURL()
         loadModel(target: .ane)
     }
 
-    private func allocateOutputBacking() {
+    private func allocateOutputBackings() {
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: Self.outW,
@@ -61,11 +62,15 @@ final class SPANCoreMLEngine {
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
-        var pb: CVPixelBuffer?
-        if CVPixelBufferCreate(kCFAllocatorDefault, Self.outW, Self.outH, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb) == kCVReturnSuccess,
-           let created = pb {
-            self.outputPB = created
-            self.predOptions.outputBackings = ["output": created]
+        for _ in 0..<2 {
+            var pb: CVPixelBuffer?
+            if CVPixelBufferCreate(kCFAllocatorDefault, Self.outW, Self.outH, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb) == kCVReturnSuccess,
+               let created = pb {
+                let opt = MLPredictionOptions()
+                opt.outputBackings = ["output": created]
+                outputPBs.append(created)
+                predOptions.append(opt)
+            }
         }
     }
 
@@ -77,7 +82,6 @@ final class SPANCoreMLEngine {
         }
     }
 
-    /// Hot-switches CoreML compute target (ANE vs A19 Pro GPU Neural Accelerators vs All) cleanly!
     func setComputeTarget(_ target: SpanComputeTarget) {
         lock.lock()
         let same = (target == computeTarget && model != nil)
@@ -126,32 +130,31 @@ final class SPANCoreMLEngine {
         lock.unlock()
     }
 
-    /// Runs 2xLiveActionV1_SPAN on an IOSurface-backed 480x360 BGRA CVPixelBuffer and returns
-    /// our pre-allocated IOSurface-backed 960x720 BGRA CVPixelBuffer (zero allocation, zero CPU copy!).
-    func upscale(pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+    /// Runs 2xLiveActionV1_SPAN into double-buffer slot `slot` (0 or 1) on the background `neuralQueue`!
+    func upscale(pixelBuffer: CVPixelBuffer, slot: Int = 0) -> CVPixelBuffer? {
         lock.lock()
         let curModel = model
         lock.unlock()
         guard let curModel = curModel else { return nil }
 
+        let idx = slot & 1
+        let opt = (idx < predOptions.count) ? predOptions[idx] : MLPredictionOptions()
+        let fallbackPB = (idx < outputPBs.count) ? outputPBs[idx] : nil
+
         let t0 = CACurrentMediaTime()
         do {
             let inputVal = MLFeatureValue(pixelBuffer: pixelBuffer)
             let provider = try MLDictionaryFeatureProvider(dictionary: ["input": inputVal])
-            let result = try curModel.prediction(from: provider, options: predOptions)
+            let result = try curModel.prediction(from: provider, options: opt)
             let ms = (CACurrentMediaTime() - t0) * 1000.0
             lock.lock()
             self.lastInferenceMs = ms
-            if self.avgInferenceMs <= 0.01 {
-                self.avgInferenceMs = ms
-            } else {
-                self.avgInferenceMs = self.avgInferenceMs * 0.85 + ms * 0.15
-            }
+            self.avgInferenceMs = (self.avgInferenceMs <= 0.01) ? ms : (self.avgInferenceMs * 0.85 + ms * 0.15)
             lock.unlock()
-            return result.featureValue(for: "output")?.imageBufferValue ?? outputPB
+            return result.featureValue(for: "output")?.imageBufferValue ?? fallbackPB
         } catch {
-            if !predOptions.outputBackings.isEmpty {
-                predOptions.outputBackings = [:]
+            if !opt.outputBackings.isEmpty {
+                opt.outputBackings = [:]
                 let inputVal = MLFeatureValue(pixelBuffer: pixelBuffer)
                 if let provider = try? MLDictionaryFeatureProvider(dictionary: ["input": inputVal]),
                    let result = try? curModel.prediction(from: provider) {
