@@ -9,18 +9,21 @@ import SwiftUI
 // ============================================================================
 
 enum CyberTheme {
-    static let voidBg      = Color(red: 0.020, green: 0.027, blue: 0.043)
-    static let glass       = Color(red: 0.055, green: 0.082, blue: 0.125).opacity(0.92)
-    static let glassDeep   = Color(red: 0.035, green: 0.052, blue: 0.082).opacity(0.95)
-    static let headerBg    = Color(red: 0.095, green: 0.140, blue: 0.205).opacity(0.92)
-    static let copper      = Color(red: 0.870, green: 0.585, blue: 0.285)
-    static let copperDim   = Color(red: 0.870, green: 0.585, blue: 0.285).opacity(0.38)
-    static let ice         = Color(red: 0.340, green: 0.765, blue: 0.965)
-    static let iceDim      = Color(red: 0.340, green: 0.765, blue: 0.965).opacity(0.28)
-    static let mint        = Color(red: 0.285, green: 0.900, blue: 0.605)
-    static let tally       = Color(red: 0.950, green: 0.265, blue: 0.265)
-    static let ink         = Color(red: 0.915, green: 0.945, blue: 0.980)
-    static let inkDim      = Color(red: 0.545, green: 0.625, blue: 0.715)
+    static let voidBg      = Color(red: 0.024, green: 0.044, blue: 0.082)
+    static let skyDeep     = Color(red: 0.045, green: 0.105, blue: 0.195)
+    static let skyMist     = Color(red: 0.300, green: 0.680, blue: 0.920)
+    static let pearl       = Color(red: 0.840, green: 0.935, blue: 1.000)
+    static let glass       = Color(red: 0.075, green: 0.130, blue: 0.210).opacity(0.68)
+    static let glassDeep   = Color(red: 0.042, green: 0.075, blue: 0.130).opacity(0.76)
+    static let headerBg    = Color(red: 0.115, green: 0.195, blue: 0.300).opacity(0.74)
+    static let copper      = Color(red: 0.915, green: 0.635, blue: 0.315)
+    static let copperDim   = Color(red: 0.915, green: 0.635, blue: 0.315).opacity(0.42)
+    static let ice         = Color(red: 0.420, green: 0.835, blue: 0.990)
+    static let iceDim      = Color(red: 0.420, green: 0.835, blue: 0.990).opacity(0.32)
+    static let mint        = Color(red: 0.365, green: 0.955, blue: 0.695)
+    static let tally       = Color(red: 0.960, green: 0.290, blue: 0.310)
+    static let ink         = Color(red: 0.945, green: 0.970, blue: 1.000)
+    static let inkDim      = Color(red: 0.615, green: 0.720, blue: 0.825)
 }
 
 /// The 5 clean categorical modules living in the dark margin icon rail.
@@ -244,6 +247,117 @@ enum SaticonFieldGuide {
 }
 
 // ============================================================================
+// AETHERIC SKY-GLASS BACKDROP: Translucent Diagonal Light-Shards + Micro-Ruler
+// Lives strictly in the margins around the 4:3 feed — serene, luminous Y2K zen!
+// ============================================================================
+struct AethericPrismBackdropView: View {
+    let isLive: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isLive)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let drift = isLive ? CGFloat(sin(t * 0.22) * 14.0) : 0.0
+
+            Canvas { ctx, size in
+                // 1. Deep nocturnal cerulean twilight gradient
+                let bgRect = CGRect(origin: .zero, size: size)
+                ctx.fill(
+                    Path(bgRect),
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.020, green: 0.042, blue: 0.082),
+                            Color(red: 0.045, green: 0.112, blue: 0.205),
+                            Color(red: 0.022, green: 0.052, blue: 0.105)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: size.width, y: size.height)
+                    )
+                )
+
+                // 2. Soft aetheric diagonal prism light-shards (glacial cerulean & pearl mist)
+                let shards: [(CGFloat, CGFloat, CGFloat, Double)] = [
+                    (-0.08, 0.22, 0.14, 0.11),
+                    ( 0.12, 0.36, 0.07, 0.07),
+                    ( 0.66, 0.92, 0.18, 0.12),
+                    ( 0.80, 1.06, 0.09, 0.09),
+                    ( 0.38, 0.56, 0.05, 0.05)
+                ]
+                for (x0f, x1f, slant, alpha) in shards {
+                    var p = Path()
+                    let x0 = size.width * x0f + drift
+                    let x1 = size.width * x1f + drift
+                    let dx = size.width * slant
+                    p.move(to: CGPoint(x: x0 + dx, y: 0))
+                    p.addLine(to: CGPoint(x: x1 + dx, y: 0))
+                    p.addLine(to: CGPoint(x: x1 - dx, y: size.height))
+                    p.addLine(to: CGPoint(x: x0 - dx, y: size.height))
+                    p.closeSubpath()
+                    ctx.fill(
+                        p,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                CyberTheme.pearl.opacity(alpha * 1.15),
+                                CyberTheme.skyMist.opacity(alpha * 0.75),
+                                Color.clear
+                            ]),
+                            startPoint: CGPoint(x: x0 + dx, y: 0),
+                            endPoint: CGPoint(x: x1 - dx, y: size.height)
+                        )
+                    )
+                }
+
+                // 3. Ethereal horizontal optical horizon hairline
+                let horY = size.height * 0.14
+                var hor = Path()
+                hor.move(to: CGPoint(x: 0, y: horY))
+                hor.addLine(to: CGPoint(x: size.width, y: horY))
+                ctx.stroke(hor, with: .color(CyberTheme.pearl.opacity(0.14)), lineWidth: 0.75)
+
+                // 4. Crisp Y2K bottom telemetry ruler ticks (subtle architectural framing!)
+                let tickY = size.height - 8
+                var ruler = Path()
+                ruler.move(to: CGPoint(x: 12, y: tickY))
+                ruler.addLine(to: CGPoint(x: size.width - 12, y: tickY))
+                var x: CGFloat = 16
+                var idx = 0
+                while x < size.width - 16 {
+                    let h: CGFloat = (idx % 5 == 0) ? 5.5 : 2.8
+                    ruler.move(to: CGPoint(x: x, y: tickY))
+                    ruler.addLine(to: CGPoint(x: x, y: tickY - h))
+                    x += 12
+                    idx += 1
+                }
+                ctx.stroke(ruler, with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
+/// Delicate segmented phosphor sweep-arc motif (1983 Saticon electron beam plume!)
+struct SaticonPhosphorArcView: View {
+    let accent: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let segments = 14
+            for i in 0..<segments {
+                let f = CGFloat(i) / CGFloat(segments - 1)
+                let y = size.height * (0.08 + f * 0.84)
+                let arch = sin(f * .pi)
+                let segW = max(3.0, size.width * (0.18 + 0.72 * arch))
+                let xOff = (size.width - segW) * (0.5 - 0.18 * (f - 0.5))
+                let h = max(1.6, size.height / CGFloat(segments * 2))
+                let r = CGRect(x: xOff, y: y, width: segW, height: h)
+                ctx.fill(Path(r), with: .color(accent.opacity(0.16 + 0.34 * arch)))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// ============================================================================
 // SIGNATURE GEOMETRIC MOTIF: Wireframe Saticon Pickup Tube & Deflection Reticle
 // Clean, calm, retro-futuristic technical art for the opposite dark margin!
 // ============================================================================
@@ -373,15 +487,21 @@ struct CyberWindowFrame<Content: View>: View {
 
             content()
         }
-        .background(CyberTheme.glass)
-        .overlay(
-            Rectangle().stroke(CyberTheme.copper.opacity(0.85), lineWidth: 1)
+        .background(
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                CyberTheme.glass
+            }
         )
         .overlay(
-            // Crisp inner ice hairline for layered depth
-            Rectangle().inset(by: 2).stroke(CyberTheme.ice.opacity(0.14), lineWidth: 0.5)
+            Rectangle().stroke(CyberTheme.copper.opacity(0.88), lineWidth: 1)
+        )
+        .overlay(
+            // Crisp inner pearl-ice hairline for aetheric glass depth
+            Rectangle().inset(by: 2).stroke(CyberTheme.pearl.opacity(0.18), lineWidth: 0.6)
                 .allowsHitTesting(false)
         )
+        .shadow(color: CyberTheme.skyMist.opacity(0.12), radius: 10, x: 0, y: 0)
     }
 }
 
@@ -392,33 +512,50 @@ struct FieldNotePanel: View {
 
     var body: some View {
         CyberWindowFrame(title: note.code, subtitle: "GUIDE", accent: CyberTheme.ice, onClose: onDismiss) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(note.title)
-                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundColor(CyberTheme.copper)
-
-                    Text(note.summary)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(CyberTheme.ink.opacity(0.92))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineSpacing(2)
-
-                    Rectangle().fill(CyberTheme.copperDim).frame(height: 0.75)
-
-                    HStack(alignment: .top, spacing: 5) {
-                        Text("▸")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(CyberTheme.mint)
-                        Text(note.chainNote)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(CyberTheme.inkDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .lineSpacing(1.5)
-                    }
+            ZStack(alignment: .trailing) {
+                // Subtle whispered vertical architectural label & phosphor arc in the frosted background
+                HStack(spacing: 2) {
+                    SaticonPhosphorArcView(accent: CyberTheme.pearl)
+                        .frame(width: 24, height: 110)
+                        .opacity(0.45)
+                    Text(note.code)
+                        .font(.system(size: 10, weight: .black, design: .monospaced))
+                        .tracking(2.0)
+                        .foregroundColor(CyberTheme.pearl.opacity(0.10))
+                        .rotationEffect(.degrees(-90))
+                        .fixedSize()
                 }
-                .padding(10)
+                .padding(.trailing, 4)
+                .allowsHitTesting(false)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(note.title)
+                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundColor(CyberTheme.copper)
+
+                        Text(note.summary)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(CyberTheme.ink.opacity(0.95))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .lineSpacing(2.2)
+
+                        Rectangle().fill(CyberTheme.copperDim).frame(height: 0.75)
+
+                        HStack(alignment: .top, spacing: 5) {
+                            Text("▸")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(CyberTheme.mint)
+                            Text(note.chainNote)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(CyberTheme.inkDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .lineSpacing(1.6)
+                        }
+                    }
+                    .padding(10)
+                }
             }
         }
     }

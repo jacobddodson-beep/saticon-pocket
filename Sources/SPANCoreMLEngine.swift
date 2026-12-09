@@ -3,32 +3,54 @@ import CoreVideo
 import Foundation
 import QuartzCore
 
-/// Zero-copy Apple Neural Engine (A19 Pro FP16) runner for `SPAN2xLiveAction.mlmodelc`
-/// (2xLiveActionV1_SPAN: 720x480 BGRA CVPixelBuffer -> 1440x960 BGRA CVPixelBuffer).
-///
-/// Key optimizations for locked 59.94 fps on iPhone 17 Pro Max:
-///  - Uses `MLComputeUnits.cpuAndNeuralEngine` so CoreML executes on the dedicated ANE
-///    without contending with Metal GPU shaders (passes 1–4).
-///  - Pre-allocates a reusable IOSurface-backed 1440x960 `CVPixelBuffer` via
-///    `MLPredictionOptions.outputBackings` (zero per-frame IOSurface allocation!).
-///  - Exposes rolling `avgInferenceMs` telemetry for live UI readout & adaptive 60p pacing.
-final class SPANCoreMLEngine {
-    static let outW = 1440
-    static let outH = 960
+/// Selectable A19 Pro CoreML compute target so we can benchmark ANE vs A19 Pro GPU Neural Accelerators live!
+enum SpanComputeTarget: Int, CaseIterable, Identifiable {
+    case ane  = 0  // Dedicated Apple Neural Engine (.cpuAndNeuralEngine)
+    case gpu  = 1  // A19 Pro 6-Core GPU with Neural Accelerators (.cpuAndGPU)
+    case auto = 2  // CoreML automatic scheduler (.all)
 
+    var id: Int { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .ane:  return "ANE"
+        case .gpu:  return "GPU"
+        case .auto: return "ALL"
+        }
+    }
+    var mlUnits: MLComputeUnits {
+        switch self {
+        case .ane:  return .cpuAndNeuralEngine
+        case .gpu:  return .cpuAndGPU
+        case .auto: return .all
+        }
+    }
+}
+
+/// Zero-copy A19 Pro runner for `SPAN2xLiveAction.mlmodelc`
+/// (2xLiveActionV1_SPAN W8A16: 480x360 BGRA CVPixelBuffer -> 960x720 BGRA CVPixelBuffer).
+final class SPANCoreMLEngine {
+    static let inW  = 480
+    static let inH  = 360
+    static let outW = 960
+    static let outH = 720
+
+    private let lock = NSLock()
+    private var modelURL: URL?
     private var model: MLModel?
     private var outputPB: CVPixelBuffer?
     private let predOptions = MLPredictionOptions()
 
     private(set) var isReady: Bool = false
     private(set) var statusLabel: String = "SPAN Loading..."
+    private(set) var computeTarget: SpanComputeTarget = .ane
     private(set) var computeLabel: String = "ANE"
     private(set) var avgInferenceMs: Double = 0.0
     private(set) var lastInferenceMs: Double = 0.0
 
     init() {
         allocateOutputBacking()
-        loadModel()
+        resolveModelURL()
+        loadModel(target: .ane)
     }
 
     private func allocateOutputBacking() {
@@ -47,68 +69,92 @@ final class SPANCoreMLEngine {
         }
     }
 
-    private func loadModel() {
-        // Prefer dedicated ANE (.cpuAndNeuralEngine) to avoid GPU shader contention; fallback to .all if needed.
-        let attempts: [(MLComputeUnits, String)] = [
-            (.cpuAndNeuralEngine, "ANE"),
-            (.all, "ANE+GPU")
-        ]
-
-        let compiledURL = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlmodelc")
-        let pkgURL = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlpackage")
-
-        var resolvedURL: URL? = compiledURL
-        if resolvedURL == nil, let pkg = pkgURL {
-            resolvedURL = try? MLModel.compileModel(at: pkg)
+    private func resolveModelURL() {
+        if let compiled = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlmodelc") {
+            self.modelURL = compiled
+        } else if let pkg = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlpackage") {
+            self.modelURL = try? MLModel.compileModel(at: pkg)
         }
-        guard let modelURL = resolvedURL else {
+    }
+
+    /// Hot-switches CoreML compute target (ANE vs A19 Pro GPU Neural Accelerators vs All) cleanly!
+    func setComputeTarget(_ target: SpanComputeTarget) {
+        lock.lock()
+        let same = (target == computeTarget && model != nil)
+        lock.unlock()
+        guard !same else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.loadModel(target: target)
+        }
+    }
+
+    private func loadModel(target: SpanComputeTarget) {
+        guard let url = modelURL else {
+            lock.lock()
             self.statusLabel = "Lanczos Only"
-            print("[SPANCoreML] Model not bundled — falling back cleanly to Metal Lanczos-3.")
+            self.isReady = false
+            lock.unlock()
             return
         }
 
-        for (units, label) in attempts {
+        let order: [SpanComputeTarget] = [target, .auto].reduce(into: []) { acc, item in
+            if !acc.contains(item) { acc.append(item) }
+        }
+
+        for candidate in order {
             let cfg = MLModelConfiguration()
-            cfg.computeUnits = units
+            cfg.computeUnits = candidate.mlUnits
             do {
-                let loaded = try MLModel(contentsOf: modelURL, configuration: cfg)
+                let loaded = try MLModel(contentsOf: url, configuration: cfg)
+                lock.lock()
                 self.model = loaded
                 self.isReady = true
-                self.computeLabel = label
-                self.statusLabel = "\(label) SPAN Ready"
-                print("[SPANCoreML] Loaded SPAN2xLiveAction (\(label)) successfully!")
+                self.computeTarget = candidate
+                self.computeLabel = candidate.shortLabel
+                self.statusLabel = "\(candidate.shortLabel) SPAN Ready"
+                self.avgInferenceMs = 0.0
+                self.lastInferenceMs = 0.0
+                lock.unlock()
+                print("[SPANCoreML] Loaded SPAN2xLiveAction (480x360->960x720) on \(candidate.shortLabel)!")
                 return
             } catch {
-                print("[SPANCoreML] Load (\(label)) error: \(error)")
+                print("[SPANCoreML] Load (\(candidate.shortLabel)) error: \(error)")
             }
         }
+        lock.lock()
         self.statusLabel = "SPAN Err"
+        lock.unlock()
     }
 
-    /// Runs 2xLiveActionV1_SPAN on an IOSurface-backed 720x480 BGRA CVPixelBuffer and returns
-    /// our pre-allocated IOSurface-backed 1440x960 BGRA CVPixelBuffer (zero allocation, zero CPU copy!).
+    /// Runs 2xLiveActionV1_SPAN on an IOSurface-backed 480x360 BGRA CVPixelBuffer and returns
+    /// our pre-allocated IOSurface-backed 960x720 BGRA CVPixelBuffer (zero allocation, zero CPU copy!).
     func upscale(pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
-        guard let model = model else { return nil }
+        lock.lock()
+        let curModel = model
+        lock.unlock()
+        guard let curModel = curModel else { return nil }
+
         let t0 = CACurrentMediaTime()
         do {
             let inputVal = MLFeatureValue(pixelBuffer: pixelBuffer)
             let provider = try MLDictionaryFeatureProvider(dictionary: ["input": inputVal])
-            let result = try model.prediction(from: provider, options: predOptions)
+            let result = try curModel.prediction(from: provider, options: predOptions)
             let ms = (CACurrentMediaTime() - t0) * 1000.0
+            lock.lock()
             self.lastInferenceMs = ms
             if self.avgInferenceMs <= 0.01 {
                 self.avgInferenceMs = ms
             } else {
                 self.avgInferenceMs = self.avgInferenceMs * 0.85 + ms * 0.15
             }
+            lock.unlock()
             return result.featureValue(for: "output")?.imageBufferValue ?? outputPB
         } catch {
-            // If outputBacking was rejected by a specific OS build, retry once without outputBackings
             if !predOptions.outputBackings.isEmpty {
                 predOptions.outputBackings = [:]
                 let inputVal = MLFeatureValue(pixelBuffer: pixelBuffer)
                 if let provider = try? MLDictionaryFeatureProvider(dictionary: ["input": inputVal]),
-                   let result = try? model.prediction(from: provider) {
+                   let result = try? curModel.prediction(from: provider) {
                     return result.featureValue(for: "output")?.imageBufferValue
                 }
             }

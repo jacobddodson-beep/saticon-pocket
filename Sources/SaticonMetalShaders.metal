@@ -56,8 +56,10 @@ struct SaticonUniforms {
 
 constant int IN_W = 720;
 constant int IN_H = 480;
-constant float2 SPAN_SIZE = float2(1440.0f, 960.0f);
-constant float2 SPAN_INV  = float2(1.0f / 1440.0f, 1.0f / 960.0f);
+constant int SPAN_IN_W = 480;
+constant int SPAN_IN_H = 360;
+constant float2 SPAN_SIZE = float2(960.0f, 720.0f);
+constant float2 SPAN_INV  = float2(1.0f / 960.0f, 1.0f / 720.0f);
 constant float3 LUMA_W    = float3(0.299f, 0.587f, 0.114f);
 
 // 15-tap Kaiser 3.579545 MHz Band-Pass (-116.6 dB notch at 3.58 MHz, flat 0..2.0 MHz!)
@@ -366,7 +368,6 @@ kernel void pass3_deinterlace(
     texture2d<float, access::read>  fusedCur  [[texture(0)]],
     texture2d<float, access::read>  fusedPrev [[texture(1)]],
     texture2d<float, access::write> outProg   [[texture(2)]],
-    texture2d<float, access::write> outSpanIn [[texture(3)]],
     constant SaticonUniforms& u               [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
@@ -395,9 +396,27 @@ kernel void pass3_deinterlace(
     }
 
     outProg.write(p, gid);
+}
 
-    // Zero-copy BGRA8Unorm export for CoreML 2xLiveActionV1_SPAN on Apple Neural Engine!
-    float3 rgb = clamp(ycbcrTvToRgb(p.rgb), 0.0f, 1.0f);
+// Pass 3b: Crisp anti-aliased 4:3 square-pixel export (720x480 -> 480x360 BGRA) for A19 Pro SPAN!
+// Matches the 1983 Saticon tube's true optical bandwidth (~280 TVL) while cutting neural FLOPs 2.0x!
+kernel void pass3b_export_span(
+    texture2d<float, access::sample> progIn    [[texture(0)]],
+    texture2d<float, access::write>  outSpanIn [[texture(1)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (int(gid.x) >= SPAN_IN_W || int(gid.y) >= SPAN_IN_H) return;
+    constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid) + 0.5f) / float2(float(SPAN_IN_W), float(SPAN_IN_H));
+    // 4-tap sub-pixel box-bilinear filter prevents any horizontal/vertical moire when downsampling 1.5x / 1.33x
+    float2 d = float2(0.32f / float(SPAN_IN_W), 0.28f / float(SPAN_IN_H));
+    float3 ycc = 0.25f * (
+        progIn.sample(linSamp, uv + float2(-d.x, -d.y)).rgb +
+        progIn.sample(linSamp, uv + float2( d.x, -d.y)).rgb +
+        progIn.sample(linSamp, uv + float2(-d.x,  d.y)).rgb +
+        progIn.sample(linSamp, uv + float2( d.x,  d.y)).rgb
+    );
+    float3 rgb = clamp(ycbcrTvToRgb(ycc), 0.0f, 1.0f);
     outSpanIn.write(float4(rgb.r, rgb.g, rgb.b, 1.0f), gid);
 }
 
@@ -522,15 +541,21 @@ kernel void pass4_upscale_grade(
 
         if (effSpanBlend > 0.001f) {
             constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
-            // Horizontal is exact 1:1 (1440), vertical uses sharp 4-tap Catmull-Rom (960 -> 1080)
-            float py = activeUV.y * SPAN_SIZE.y - 0.5f;
-            float fyS = fract(py);
-            float baseY = (floor(py) + 0.5f) * SPAN_INV.y;
-            float4 wyS = catmullWeights(fyS);
+            // Sharp 2D separable Catmull-Rom 1.5x upscale from 960x720 SPAN -> 1440x1080!
+            float2 sp = activeUV * SPAN_SIZE - 0.5f;
+            float2 fp = fract(sp);
+            float2 baseUV = (floor(sp) + 0.5f) * SPAN_INV;
+            float4 wxS = catmullWeights(fp.x);
+            float4 wyS = catmullWeights(fp.y);
             float3 spanRgb = float3(0.0f);
             for (int j = -1; j <= 2; ++j) {
-                float sy = clamp(baseY + float(j) * SPAN_INV.y, 0.5f * SPAN_INV.y, 1.0f - 0.5f * SPAN_INV.y);
-                spanRgb += spanTex.sample(linSamp, float2(activeUV.x, sy)).rgb * wyS[j + 1];
+                float sy = clamp(baseUV.y + float(j) * SPAN_INV.y, 0.5f * SPAN_INV.y, 1.0f - 0.5f * SPAN_INV.y);
+                float3 rowCol = float3(0.0f);
+                for (int i = -1; i <= 2; ++i) {
+                    float sx = clamp(baseUV.x + float(i) * SPAN_INV.x, 0.5f * SPAN_INV.x, 1.0f - 0.5f * SPAN_INV.x);
+                    rowCol += spanTex.sample(linSamp, float2(sx, sy)).rgb * wxS[i + 1];
+                }
+                spanRgb += rowCol * wyS[j + 1];
             }
             spanRgb = clamp(spanRgb, 0.0f, 1.0f);
 

@@ -75,6 +75,7 @@ final class MetalSaticonEngine {
     private let p1Comb: MTLComputePipelineState
     private let p2Mctf: MTLComputePipelineState
     private let p3Deint: MTLComputePipelineState
+    private let p3bExport: MTLComputePipelineState
     private let p4Grade: MTLComputePipelineState
 
     private var yTex: [MTLTexture] = []
@@ -109,16 +110,18 @@ final class MetalSaticonEngine {
               let f1 = lib.makeFunction(name: "pass1_comb3d"),
               let f2 = lib.makeFunction(name: "pass2_mctf_guided"),
               let f3 = lib.makeFunction(name: "pass3_deinterlace"),
+              let f3b = lib.makeFunction(name: "pass3b_export_span"),
               let f4 = lib.makeFunction(name: "pass4_upscale_grade") else {
             return nil
         }
         self.device = dev
         self.queue = q
         do {
-            self.p1Comb  = try dev.makeComputePipelineState(function: f1)
-            self.p2Mctf  = try dev.makeComputePipelineState(function: f2)
-            self.p3Deint = try dev.makeComputePipelineState(function: f3)
-            self.p4Grade = try dev.makeComputePipelineState(function: f4)
+            self.p1Comb    = try dev.makeComputePipelineState(function: f1)
+            self.p2Mctf    = try dev.makeComputePipelineState(function: f2)
+            self.p3Deint   = try dev.makeComputePipelineState(function: f3)
+            self.p3bExport = try dev.makeComputePipelineState(function: f3b)
+            self.p4Grade   = try dev.makeComputePipelineState(function: f4)
         } catch {
             print("[MetalSaticonEngine] Pipeline init error: \(error)")
             return nil
@@ -137,20 +140,22 @@ final class MetalSaticonEngine {
         }
         dummySpanTex = make2D(2, 2, .bgra8Unorm, [.shaderRead])
 
-        // Allocate reusable zero-copy IOSurface-backed 720x480 BGRA CVPixelBuffer for CoreML ANE SPAN
+        // Allocate reusable zero-copy IOSurface-backed 480x360 BGRA CVPixelBuffer for CoreML A19 Pro SPAN
+        let sInW = SPANCoreMLEngine.inW
+        let sInH = SPANCoreMLEngine.inH
         let inAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: Self.inW,
-            kCVPixelBufferHeightKey as String: Self.inH,
+            kCVPixelBufferWidthKey as String: sInW,
+            kCVPixelBufferHeightKey as String: sInH,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
         var pb: CVPixelBuffer?
-        if CVPixelBufferCreate(kCFAllocatorDefault, Self.inW, Self.inH, kCVPixelFormatType_32BGRA, inAttrs as CFDictionary, &pb) == kCVReturnSuccess,
+        if CVPixelBufferCreate(kCFAllocatorDefault, sInW, sInH, kCVPixelFormatType_32BGRA, inAttrs as CFDictionary, &pb) == kCVReturnSuccess,
            let createdPB = pb, let cache = textureCache {
             var cvT: CVMetalTexture?
             CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault, cache, createdPB, nil, .bgra8Unorm, Self.inW, Self.inH, 0, &cvT
+                kCFAllocatorDefault, cache, createdPB, nil, .bgra8Unorm, sInW, sInH, 0, &cvT
             )
             if let wrapped = cvT, let mtl = CVMetalTextureGetTexture(wrapped) {
                 self.spanInPB = createdPB
@@ -159,7 +164,7 @@ final class MetalSaticonEngine {
             }
         }
         if self.spanInMetalTex == nil {
-            self.spanInMetalTex = make2D(Self.inW, Self.inH, .bgra8Unorm, [.shaderRead, .shaderWrite])
+            self.spanInMetalTex = make2D(sInW, sInH, .bgra8Unorm, [.shaderRead, .shaderWrite])
         }
     }
 
@@ -253,15 +258,16 @@ final class MetalSaticonEngine {
             case .smart30p:
                 runDualFieldSpan = false
             case .auto60p:
-                // Full 59.94p SPAN automatically whenever A19 Pro ANE finishes in < 10 ms/field!
+                // Full 59.94p SPAN automatically whenever A19 Pro finishes in < 13.5 ms/field!
                 let avg = spanEngine.avgInferenceMs
-                runDualFieldSpan = (avg > 0.01 && avg < 10.0)
+                runDualFieldSpan = (avg > 0.01 && avg < 13.5)
             }
         }
         lastFrameRanDualFieldSpan = runDualFieldSpan
 
         let tg = MTLSize(width: 16, height: 16, depth: 1)
         let gridIn = MTLSize(width: (Self.inW + 15) / 16, height: (Self.inH + 15) / 16, depth: 1)
+        let gridSpanIn = MTLSize(width: (SPANCoreMLEngine.inW + 15) / 16, height: (SPANCoreMLEngine.inH + 15) / 16, depth: 1)
         let gridOut = MTLSize(width: (outW + 15) / 16, height: (outH + 15) / 16, depth: 1)
 
         // Pass 1 (3D Comb) + Pass 2 (YCbCr MCTF + Ikegami Chroma Deblock + CfL) once per interlaced frame.
@@ -316,16 +322,20 @@ final class MetalSaticonEngine {
             let runSpanThisField = wantSpan && (parity == 0 || runDualFieldSpan)
 
             if runSpanThisField, let inPB = spanInPB {
-                // Pass 3: Deinterlace + Ikegami Contour DTL + export 720x480 BGRA for CoreML ANE SPAN
+                // Pass 3 (Deinterlace + Ikegami DTL) + Pass 3b (480x360 crisp BGRA export for CoreML SPAN)
                 guard let cmdDeint = queue.makeCommandBuffer() else { continue }
                 if let enc = cmdDeint.makeComputeCommandEncoder() {
                     enc.setComputePipelineState(p3Deint)
                     enc.setTexture(fusedTex[curFused], index: 0)
                     enc.setTexture(fusedTex[idx == 0 ? curFused : prevFused], index: 1)
                     enc.setTexture(curProgTex, index: 2)
-                    enc.setTexture(spanInTex, index: 3)
                     enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                     enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
+
+                    enc.setComputePipelineState(p3bExport)
+                    enc.setTexture(curProgTex, index: 0)
+                    enc.setTexture(spanInTex, index: 1)
+                    enc.dispatchThreadgroups(gridSpanIn, threadsPerThreadgroup: tg)
                     enc.endEncoding()
                 }
                 cmdDeint.commit()
@@ -381,7 +391,6 @@ final class MetalSaticonEngine {
                     enc.setTexture(fusedTex[curFused], index: 0)
                     enc.setTexture(fusedTex[idx == 0 ? curFused : prevFused], index: 1)
                     enc.setTexture(curProgTex, index: 2)
-                    enc.setTexture(spanInTex, index: 3)
                     enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                     enc.dispatchThreadgroups(gridIn, threadsPerThreadgroup: tg)
 

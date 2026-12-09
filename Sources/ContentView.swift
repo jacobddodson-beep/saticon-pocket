@@ -17,6 +17,9 @@ final class SaticonStudioModel: ObservableObject {
 
     @Published var uniforms = SaticonUniforms()
     @Published var spanRateMode: SpanRateMode = .auto60p
+    @Published var spanComputeTarget: SpanComputeTarget = .ane {
+        didSet { engine?.spanEngine.setComputeTarget(spanComputeTarget) }
+    }
     @Published var activePreset: String = "gold"
     @Published var pillarbox16x9: Bool = false {
         didSet { uniforms.outWidth = pillarbox16x9 ? 1920 : 1440 }
@@ -332,7 +335,7 @@ struct ContentView: View {
             let isLandscape = geo.size.width > geo.size.height
 
             ZStack {
-                CyberTheme.voidBg.ignoresSafeArea()
+                AethericPrismBackdropView(isLive: studio.previewCoordinator.hasFrame)
 
                 if isLandscape {
                     landscapeRigLayout(size: geo.size)
@@ -505,13 +508,19 @@ struct ContentView: View {
 
             Spacer(minLength: 2)
 
-            // Signature Geometric Wireframe Saticon Pickup Tube Motif!
-            SaticonTubeWireframeView(
-                isLive: studio.previewCoordinator.hasFrame,
-                isRecording: studio.recorder.isRecording,
-                accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.ice : CyberTheme.copper
-            )
-            .frame(width: compact ? 64 : 88, height: compact ? 64 : 88)
+            // Signature Geometric Wireframe Saticon Pickup Tube + Phosphor Arc Motif!
+            ZStack {
+                SaticonPhosphorArcView(accent: CyberTheme.pearl)
+                    .frame(width: compact ? 22 : 30, height: compact ? 86 : 112)
+                    .offset(x: compact ? -22 : -30)
+                    .opacity(0.65)
+                SaticonTubeWireframeView(
+                    isLive: studio.previewCoordinator.hasFrame,
+                    isRecording: studio.recorder.isRecording,
+                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.ice : CyberTheme.copper
+                )
+                .frame(width: compact ? 64 : 88, height: compact ? 64 : 88)
+            }
 
             if zoomScale > 1.05 {
                 Button(action: {
@@ -989,6 +998,30 @@ struct ContentView: View {
                                 .padding(.vertical, 6)
                                 .background(sel ? CyberTheme.ice : CyberTheme.voidBg.opacity(0.5))
                                 .overlay(Rectangle().stroke(sel ? CyberTheme.ice : CyberTheme.copperDim, lineWidth: 0.8))
+                        }
+                    }
+                }
+            }
+
+            // A19 Pro Compute Engine Switcher (ANE vs A19 Pro GPU Neural Accelerators vs Auto!)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("A19 PRO SILICON ENGINE (480×360 W8A16)")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(CyberTheme.inkDim)
+                    Spacer()
+                }
+                HStack(spacing: 4) {
+                    ForEach(SpanComputeTarget.allCases) { t in
+                        let sel = (studio.spanComputeTarget == t)
+                        Button(action: { studio.spanComputeTarget = t }) {
+                            Text(t.shortLabel)
+                                .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                                .foregroundColor(sel ? CyberTheme.voidBg : CyberTheme.ink)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(sel ? CyberTheme.mint : CyberTheme.voidBg.opacity(0.5))
+                                .overlay(Rectangle().stroke(sel ? CyberTheme.mint : CyberTheme.copperDim, lineWidth: 0.8))
                         }
                     }
                 }
