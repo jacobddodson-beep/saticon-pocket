@@ -1,58 +1,64 @@
+import CoreGraphics
 import SwiftUI
+import UIKit
 
 // ============================================================================
-// SATICON // 83 — Y2K Cyber-Broadcast OS Visual Language
-// Crisp hairline copper frames, translucent slate-blue glass, ice-cyan &
-// phosphor-mint active pointers, angled slash headers, and a geometric
-// Saticon electron-beam wireframe reticle — engineered strictly for the
-// dark margins around the uncluttered 4:3 1983 Saticon live feed.
+// SATICON // 83 — 2002 Tokyo Viridian-Botanical Optical OS
+// Deep pine-viridian conservatory twilight, procedural Japanese fern & ginkgo
+// silhouettes, halftone dot-matrix, diagonal micro-weave, tiled optical film
+// grain, 45° chamfered frosted glass blades, 20-segment optical plasma meters,
+// architectural [ ON ]/[ — ] switches, kinetic 360° Saticon Deflection
+// Astrolabe, and opposite-side vector Specification Plates.
 // ============================================================================
 
 enum CyberTheme {
-    static let voidBg      = Color(red: 0.024, green: 0.044, blue: 0.082)
-    static let skyDeep     = Color(red: 0.045, green: 0.105, blue: 0.195)
-    static let skyMist     = Color(red: 0.300, green: 0.680, blue: 0.920)
-    static let pearl       = Color(red: 0.840, green: 0.935, blue: 1.000)
-    static let glass       = Color(red: 0.075, green: 0.130, blue: 0.210).opacity(0.68)
-    static let glassDeep   = Color(red: 0.042, green: 0.075, blue: 0.130).opacity(0.76)
-    static let headerBg    = Color(red: 0.115, green: 0.195, blue: 0.300).opacity(0.74)
-    static let copper      = Color(red: 0.915, green: 0.635, blue: 0.315)
-    static let copperDim   = Color(red: 0.915, green: 0.635, blue: 0.315).opacity(0.42)
-    static let ice         = Color(red: 0.420, green: 0.835, blue: 0.990)
-    static let iceDim      = Color(red: 0.420, green: 0.835, blue: 0.990).opacity(0.32)
-    static let mint        = Color(red: 0.365, green: 0.955, blue: 0.695)
-    static let tally       = Color(red: 0.960, green: 0.290, blue: 0.310)
-    static let ink         = Color(red: 0.945, green: 0.970, blue: 1.000)
-    static let inkDim      = Color(red: 0.615, green: 0.720, blue: 0.825)
+    static let voidBg      = Color(red: 0.020, green: 0.055, blue: 0.055)
+    static let deepInk     = Color(red: 0.020, green: 0.075, blue: 0.070)
+    static let glass       = Color(red: 0.039, green: 0.125, blue: 0.125).opacity(0.66)
+    static let glassDeep   = Color(red: 0.024, green: 0.085, blue: 0.085).opacity(0.76)
+    static let headerBg    = Color(red: 0.085, green: 0.215, blue: 0.195).opacity(0.60)
+    static let copper      = Color(red: 0.941, green: 0.698, blue: 0.361) // #F0B25C
+    static let copperGlow  = Color(red: 1.000, green: 0.831, blue: 0.557) // #FFD48E
+    static let copperDim   = Color(red: 0.941, green: 0.698, blue: 0.361).opacity(0.42)
+    static let jade        = Color(red: 0.447, green: 0.949, blue: 0.737) // #72F2BC
+    static let celadon     = Color(red: 0.659, green: 0.973, blue: 0.847) // #A8F8D8
+    static let jadeDim     = Color(red: 0.447, green: 0.949, blue: 0.737).opacity(0.32)
+    static let pearl       = Color(red: 0.910, green: 0.980, blue: 0.949) // #E8FAF2
+    static let mint        = Color(red: 0.384, green: 0.980, blue: 0.698) // #62FAB2
+    static let tally       = Color(red: 1.000, green: 0.322, blue: 0.345) // #FF5258
+    static let ink         = Color(red: 0.941, green: 0.980, blue: 0.961) // #F0FAF5
+    static let inkDim      = Color(red: 0.596, green: 0.761, blue: 0.706) // #98C2B4
 }
 
-/// The 5 clean categorical modules living in the dark margin icon rail.
+/// The 5 categorical modules along the luminous diamond spine.
 enum RigModule: String, CaseIterable, Identifiable {
-    case signal  = "SIGNAL"
-    case neural  = "NEURAL"
-    case color   = "COLOR"
-    case silicon = "RIG"
-    case cast    = "CAST"
+    case signal  = "SIG"
+    case neural  = "ANE"
+    case color   = "CLR"
+    case silicon = "VRD"
+    case cast    = "REC"
 
     var id: String { rawValue }
 
-    var icon: String {
+    var indexCode: String {
         switch self {
-        case .signal:  return "waveform.path.ecg"
-        case .neural:  return "sparkles"
-        case .color:   return "dial.medium"
-        case .silicon: return "cpu"
-        case .cast:    return "record.circle"
+        case .signal:  return "01"
+        case .neural:  return "02"
+        case .color:   return "03"
+        case .silicon: return "04"
+        case .cast:    return "05"
         }
     }
 
+    var windowCode: String { "MOD // \(indexCode)" }
+
     var windowTitle: String {
         switch self {
-        case .signal:  return "VIDEO // SIGNAL"
-        case .neural:  return "A19 // NEURAL"
-        case .color:   return "OPTIC // COLOR"
-        case .silicon: return "VRD // SILICON"
-        case .cast:    return "REC // BROADCAST"
+        case .signal:  return "SIGNAL & OPTICS"
+        case .neural:  return "NEURAL OPTICS"
+        case .color:   return "COLOR & 3D LUT"
+        case .silicon: return "VRD-MC3 SILICON"
+        case .cast:    return "INTERNAL REC & CAST"
         }
     }
 
@@ -67,301 +73,634 @@ enum RigModule: String, CaseIterable, Identifiable {
     }
 }
 
-/// Plain-English Field Note displayed on the opposite dark margin of the 4:3 feed when requested.
+/// Plain-English Specification Note + 3-node vector schematic displayed on the opposite margin.
 struct FieldNote: Equatable {
     let code: String
     let title: String
     let summary: String
-    let chainNote: String
+    let bullets: [String]
+    let nodes: [String]       // 3 short labels e.g. ["83 TUBE", "HPF", "1080p"]
+    let symbols: [String]     // 3 short glyphs e.g. ["~", "Δ", "+"]
 }
 
 enum SaticonFieldGuide {
     static let overview = FieldNote(
         code: "SYS // 1983",
         title: "SATICON POCKET OS",
-        summary: "Live 1983 Hitachi VK-C830 Saticon pickup tube bridged via hacked 2006 Sony VRD-MC3 (USB-C CDC-NCM Ethernet) into iPhone 17 Pro Max Metal + A19 Pro Neural Engine.",
-        chainNote: "Pinch the 4:3 feed to zoom up to 4× for manual lens focus. Double-tap to snap 1× ↔ 2.2×. Tap any '?' badge to inspect a control here."
+        summary: "Live 1983 Hitachi VK-C830 Saticon pickup tube bridged via custom 2006 Sony VRD-MC3 USB-C Ethernet into iPhone 17 Pro Max Metal & A19 Pro.",
+        bullets: [
+            "Pinch 4:3 feed up to 4× to check focus",
+            "Double-tap feed for 1× ↔ 2.2× snap",
+            "Tap any '?' badge to inspect here"
+        ],
+        nodes: ["VK-C830", "VRD-MC3", "A19 PRO"],
+        symbols: ["◎", "⇄", "◆"]
     )
 
     static let catSignal = FieldNote(
-        code: "MOD // 01",
+        code: "SPEC // SIG.01",
         title: "SIGNAL & OPTICS",
-        summary: "Shapes the raw 720×480i NTSC composite video from the Sony VRD-MC3 before neural sharpening: 3D comb dot-crawl removal, optical-flow noise reduction, and Ikegami broadcast contour detail.",
-        chainNote: "Hardware chain: Saticon Tube → SAA7115H 9-bit ADC → 22 Mbps MPEG-2 → Metal 3D Comb & 59.94p Deinterlacer."
+        summary: "Shapes the raw 720×480i NTSC composite stream before neural restoration: 3D comb dot-crawl cancellation, optical-flow MCTF, and Ikegami contour detail.",
+        bullets: [
+            "Runs in <2 ms on Apple Metal GPU",
+            "Broadcast 2% crop trims VBI & blanking",
+            "Zero AI hallucination — pure DSP"
+        ],
+        nodes: ["NTSC-M", "3D COMB", "59.94p"],
+        symbols: ["~", "⊞", "▶"]
     )
 
     static let catNeural = FieldNote(
-        code: "MOD // 02",
+        code: "SPEC // ANE.02",
         title: "A19 PRO NEURAL ENGINE",
-        summary: "Runs 2xLiveActionV1_SPAN FP16 natively on the iPhone 17 Pro Max Neural Engine to resolve optical softness, then restores physical Saticon tube grain so skin and edges stay 100% organic.",
-        chainNote: "Keep SPAN Blend near 65% with Real Tube Grain around 120% so footage feels like a 1980s Ikegami 730A, never artificial."
+        summary: "Runs 2xLiveActionV1_SPAN W8A16 at 480×360 → 960×720 (exact Saticon optical bandwidth, square 4:3 pixels) then restores real physical tube grain.",
+        bullets: [
+            "2.0× faster than 720×480 FP16",
+            "Test ANE vs A19 GPU Neural cores live",
+            "65% blend keeps faces 100% organic"
+        ],
+        nodes: ["480×360", "SPAN 2×", "1080p"],
+        symbols: ["□", "◈", "✦"]
     )
 
     static let catColor = FieldNote(
-        code: "MOD // 03",
-        title: "16-BIT COLOR & .CUBE LUT",
-        summary: "Floating-point broadcast color corrector + hardware 3D .cube LUT loader. Counteracts the Saticon tube's slight vintage green phosphor cast and grades live for both Photos recording and YouTube.",
-        chainNote: "Use 'Kill Green Cast' for instant balanced skin tones, or import any Premiere / DaVinci .cube LUT from Files."
+        code: "SPEC // CLR.03",
+        title: "16-BIT COLOR & LUT",
+        summary: "Floating-point broadcast color pipeline with hardware trilinear .cube 3D LUTs. Neutralizes aging Saticon green phosphor drift in real time.",
+        bullets: [
+            "Kill Green Cast restores neutral whites",
+            "Supports Premiere / DaVinci .cube LUTs",
+            "Applied identically to Rec & Live"
+        ],
+        nodes: ["RGB16F", "GRADE", "3D LUT"],
+        symbols: ["◐", "≡", "❖"]
     )
 
     static let catSilicon = FieldNote(
-        code: "MOD // 04",
+        code: "SPEC // VRD.04",
         title: "VRD-MC3 SILICON LINK",
-        summary: "Sends live I2C register packets over USB-C Ethernet (10.77.0.1:12346) directly into the 2006 Sony VRD-MC3's Philips SAA7115H 9-bit analog front-end chip in real time.",
-        chainNote: "Adjusting PGA gain and 9-bit brightness here changes the actual analog-to-digital conversion BEFORE MPEG-2 encoding."
+        summary: "Sends live UDP I2C register packets (10.77.0.1:12346) directly into the 2006 Sony VRD-MC3's Philips SAA7115H 9-bit analog video decoder.",
+        bullets: [
+            "Adjusts analog ADC BEFORE MPEG-2",
+            "Lock Manual PGA to stop lamp pumping",
+            "Gold Master resets optimal silicon"
+        ],
+        nodes: ["UDP:12346", "I2C BUS", "SAA7115"],
+        symbols: ["⌁", "⇢", "▤"]
     )
 
     static let catCast = FieldNote(
-        code: "MOD // 05",
+        code: "SPEC // REC.05",
         title: "INTERNAL REC & STREAM",
-        summary: "Record full 1440×1080p59.94 HEVC 45M or Apple ProRes 422 clips straight to your iPhone Photos Library — completely standalone OR simultaneously while streaming live over 5G/Wi-Fi.",
-        chainNote: "USB-C Ethernet stays local-only (10.77.0.2) so your iPhone keeps full 5G / Wi-Fi internet for YouTube Live & Chat."
+        summary: "Records 1440×1080p59.94 HEVC 45M or Apple ProRes 422 straight to Photos (with automatic Files backup) — standalone OR simultaneously while streaming live.",
+        bullets: [
+            "Optional AAC 192k live mic audio track",
+            "Auto-Record syncs local master to Live",
+            "5G/Wi-Fi stays online with USB Ethernet"
+        ],
+        nodes: ["METAL", "PHOTOS", "YT LIVE"],
+        symbols: ["◈", "●", "◉"]
     )
 
-    // Individual Control Notes
     static let overscan = FieldNote(
         code: "SIG // CROP",
-        title: "BROADCAST OVERSCAN CROP",
-        summary: "Trims ~1.8% left/right analog horizontal blanking and ~1.6% top/bottom VBI lines (like the thin green vertical-interval stripe) for clean Sony BVM edge-to-edge framing.",
-        chainNote: "Matches standard 1980s CRT broadcast monitor overscan without cropping your active composition."
-    )
-
-    static let bypass = FieldNote(
-        code: "SIG // RAW",
-        title: "GPU PIPELINE vs RAW A/B",
-        summary: "Instantly switches between our full Metal + Neural restoration pipeline and the raw unprocessed 720×480i VRD-MC3 feed so you can verify character preservation live.",
-        chainNote: "Great sanity check when dialing in detail or grain levels."
+        title: "BROADCAST OVERSCAN",
+        summary: "Trims ~1.8% L/R analog blanking and ~1.6% T/B vertical-interval lines (such as the thin top-right green VBI stripe) for clean Sony BVM framing.",
+        bullets: [
+            "Matches 1980s CRT broadcast overscan",
+            "100% aligned across Lanczos & SPAN",
+            "Toggle off anytime to inspect raw VBI"
+        ],
+        nodes: ["720×480", "2% CROP", "4:3 BVM"],
+        symbols: ["▣", "⌌", "□"]
     )
 
     static let ikegamiDtl = FieldNote(
         code: "CCU // DTL",
-        title: "IKEGAMI CONTOUR DETAIL",
-        summary: "Two-band broadcast aperture corrector with noise coring (ignores preamp hiss below 2.2 IRE) and softer highlight overshoot so dark outlines pop cleanly without harsh white halos.",
-        chainNote: "Modeled after classic 1980s Ikegami ITC-730A studio CCU contour circuits."
+        title: "IKEGAMI CONTOUR DTL",
+        summary: "Two-band broadcast aperture corrector with 2.2 IRE noise coring and soft highlight overshoot so outlines crisp up without harsh white ringing.",
+        bullets: [
+            "Modeled after Ikegami ITC-730A CCU",
+            "Ignores faint preamp floor noise",
+            "Sweet spot: 65–80%"
+        ],
+        nodes: ["LUMA", "CORING", "DTL+"],
+        symbols: ["Y", "⟐", "▲"]
     )
 
     static let chromaDeblock = FieldNote(
         code: "CCU // DBLK",
         title: "2D CHROMA DEBLOCKER",
-        summary: "Joint-bilateral 4:2:0 color smoother guided strictly by luma edges. Eliminates blocky MPEG-2 color compression without letting colors bleed across faces or collars.",
-        chainNote: "Essential for rational, filmic vintage color from a 4:2:0 broadcast stream."
+        summary: "Luma-guided joint-bilateral 4:2:0 color smoother. Dissolves blocky MPEG-2 chroma compression while strictly respecting facial & clothing edges.",
+        bullets: [
+            "Turns blocky color rational & filmic",
+            "Zero color bleed across sharp contours",
+            "Runs before neural sharpening"
+        ],
+        nodes: ["4:2:0", "GUIDED", "4:4:4"],
+        symbols: ["▦", "◈", "■"]
     )
 
     static let ikegamiMatrix = FieldNote(
         code: "CCU // MTX",
         title: "3×3 BROADCAST MATRIX",
-        summary: "Linear-light 3×3 color matrix that separates muddy tube reds/greens into punchy, broadcast-calibrated primaries while protecting natural skin tones.",
-        chainNote: "Pair with 45–55% strength for authentic 1980s broadcast truck colorimetry."
+        summary: "Linear-light 3×3 color matrix that separates muddy tube primaries into punchy 1980s broadcast-truck colorimetry while protecting natural skin tones.",
+        bullets: [
+            "Computed in linear 2.2 gamma light",
+            "Enriches reds & blues without neon clip",
+            "Sweet spot: 45–55%"
+        ],
+        nodes: ["LINEAR", "3×3 MTX", "SMPTE"],
+        symbols: ["γ", "⊞", "◉"]
     )
 
     static let comb3d = FieldNote(
         code: "SIG // COMB",
-        title: "3D TEMPORAL COMB & NOTCH",
-        summary: "Cancels NTSC 3.579545 MHz dot-crawl and rainbow artifacts across 3 frames on static areas, backed by a 15-tap Kaiser notch and double-zero trap on moving edges.",
-        chainNote: "Recovers clean horizontal luma resolution directly from single-wire composite video."
+        title: "3D TEMPORAL COMB",
+        summary: "Cancels NTSC 3.579545 MHz dot-crawl and rainbow artifacts across 3 frames on static areas, backed by a 15-tap Kaiser notch & double-zero trap on motion.",
+        bullets: [
+            "-116 dB notch at 3.58 MHz subcarrier",
+            "Preserves full horizontal tube detail",
+            "Adaptive motion mask prevents ghosts"
+        ],
+        nodes: ["3-FRM", "3.58MHz", "CLEAN Y"],
+        symbols: ["◫", "∿", "✦"]
     )
 
     static let mctf = FieldNote(
         code: "SIG // MCTF",
-        title: "OPTICAL-FLOW YCbCr MCTF",
-        summary: "Sub-pixel motion-compensated temporal fusion across Luma, Cb, and Cr. Calms tube amplifier snow and chroma flicker without ghosting on motion.",
-        chainNote: "Keep near 55% so fine analog texture remains alive."
+        title: "OPTICAL-FLOW MCTF",
+        summary: "Sub-pixel motion-compensated temporal fusion across Y, Cb, and Cr. Calms tube amplifier snow and chroma flicker without smearing moving subjects.",
+        bullets: [
+            "Sub-pixel parabolic block matching",
+            "Stronger calm on chroma than luma",
+            "Keep near 55% so analog life stays"
+        ],
+        nodes: ["T-1", "FLOW", "FUSED"],
+        symbols: ["◁", "⇢", "◈"]
     )
 
     static let chromaAlign = FieldNote(
         code: "SIG // C-XY",
         title: "SUB-PIXEL CHROMA ALIGN",
-        summary: "Shifts the NTSC color subcarrier horizontally or vertically in sub-pixel increments to cancel vintage cable delay or composite decoder chroma lag.",
-        chainNote: "Adjust if colored fringes sit slightly left or right of high-contrast edges."
+        summary: "Shifts decoded NTSC Cb/Cr color sub-pixel left/right or up/down to cancel vintage cable delay or composite decoder chroma lag.",
+        bullets: [
+            "Fixes colored halos on contrast edges",
+            "Sub-pixel bilinear hardware shift",
+            "Zero resolution penalty"
+        ],
+        nodes: ["Cb/Cr", "ΔX/ΔY", "LOCKED"],
+        symbols: ["◐", "⊹", "◆"]
     )
 
     static let spanPacing = FieldNote(
-        code: "ANE // RATE",
+        code: "ANE // PACE",
         title: "60P NEURAL PACING",
-        summary: "Auto 60p runs SPAN on all 59.94 fields whenever ANE is <10ms, or engages Smart 60p (Field 0 SPAN + motion-masked Field 1) to stay locked at 60fps with zero slow-motion.",
-        chainNote: "Watch the live 'ANE • X.X ms' readout above the switch to see exact Neural Engine speed."
+        summary: "Auto 60p runs SPAN on both 59.94 fields when inference is <13.5 ms, or uses Smart 60p (Field 0 SPAN + motion-masked Field 1) to stay locked at 60 fps.",
+        bullets: [
+            "Try ANE vs GPU (A19 Pro Neural cores!)",
+            "480×360 W8A16 matches Saticon TVL",
+            "Zero slow-motion via decoupled queue"
+        ],
+        nodes: ["480×360", "W8A16", "59.94p"],
+        symbols: ["□", "⚡", "▶"]
     )
 
     static let spanBlend = FieldNote(
         code: "ANE // BLND",
         title: "SPAN OPTICAL BLEND",
-        summary: "Mixes the A19 Pro 2xLiveActionV1_SPAN optical restoration with our anti-ringing Lanczos-3 baseline. 60–70% restores crisp eye/hair micro-detail while staying 100% honest to the tube.",
-        chainNote: "Going to 100% can look too smooth on low-light skin — 65% is the sweet spot."
+        summary: "Mixes 2xLiveActionV1_SPAN optical restoration with our anti-ringing Lanczos-3 baseline. Restores crisp eye & hair micro-detail while honoring the tube.",
+        bullets: [
+            "60–70% is the organic broadcast sweet spot",
+            "100% can look too smooth in dim light",
+            "Pair with Real Tube Grain 110–130%"
+        ],
+        nodes: ["LANCZOS", "MIX", "SPAN 2×"],
+        symbols: ["◯", "⋈", "◆"]
     )
 
     static let realGrain = FieldNote(
-        code: "ANE // GRN1",
-        title: "REAL SATICON GRAIN TRANSFER",
-        summary: "Extracts the authentic high-frequency physical noise from the original Saticon frame that neural upscaling tends to smooth out, and transfers it cleanly back onto the 1080p image.",
-        chainNote: "Kills the 'waxy AI' look instantly using real noise from your actual 1983 tube!"
+        code: "SPEC // ANE.02",
+        title: "REAL TUBE GRAIN",
+        summary: "Extracts the physical high-frequency grain from your 1983 Hitachi Saticon pickup tube that neural sharpening strips out, and weaves it back into 1080p.",
+        bullets: [
+            "Zero waxy AI skin",
+            "100% real tube noise",
+            "Sweet spot: 110–130%"
+        ],
+        nodes: ["83 TUBE", "HPF", "1080p"],
+        symbols: ["~", "Δ", "+"]
     )
 
     static let microGrain = FieldNote(
         code: "ANE // GRN2",
         title: "PREAMP MICRO-GRAIN",
-        summary: "Adds subtle, horizontally-correlated 59.94p analog video-preamp texture weighted toward midtones (protected in deep blacks and specular whites).",
-        chainNote: "Gives the 1440×1080 upscale fine, lively analog tooth in motion."
+        summary: "Generates subtle horizontally-correlated 59.94p video-preamp texture weighted toward midtones and protected in deep shadows & highlights.",
+        bullets: [
+            "Adds tactile analog tooth in motion",
+            "Horizontally correlated like real video",
+            "Sweet spot: 45–65%"
+        ],
+        nodes: ["59.94Hz", "MIDTONE", "ANALOG"],
+        symbols: ["≋", "◐", "✦"]
     )
 
     static let tint = FieldNote(
         code: "CLR // TINT",
-        title: "SATICON GREEN ↔ MAGENTA",
-        summary: "Counteracts the characteristic faint green phosphor tint of aging 1980s Saticon tubes and fluorescent room lighting without shifting overall brightness.",
-        chainNote: "+16% to +28% magenta restores neutral whites and healthy skin tones."
+        title: "SATICON GREEN ↔ MAG",
+        summary: "Counteracts the characteristic faint green phosphor tint of aging 1980s Saticon tubes and indoor lamps without shifting exposure.",
+        bullets: [
+            "+16% to +28% restores healthy skin",
+            "Luma-normalized so whites never clip",
+            "One-tap Kill Green Cast preset above"
+        ],
+        nodes: ["GREEN", "WB NORM", "NEUTRAL"],
+        symbols: ["◈", "⇄", "○"]
     )
 
     static let lut = FieldNote(
         code: "CLR // LUT",
         title: "HARDWARE .CUBE 3D LUT",
-        summary: "Loads any standard Premiere Pro or DaVinci Resolve .cube 3D LUT (17³ / 33³ / 65³) directly into an Apple Metal 3D trilinear texture with live strength blending.",
-        chainNote: "Applied in real time to Viewfinder, Photos Recording, and YouTube Live simultaneously."
+        summary: "Loads standard Premiere Pro or DaVinci Resolve .cube 3D LUTs directly into an Apple Metal hardware trilinear 3D texture.",
+        bullets: [
+            "Supports 17³, 33³, and 65³ .cube files",
+            "Smooth 0–100% strength blending",
+            "Zero extra GPU frame time"
+        ],
+        nodes: [".CUBE", "3D TEX", "GRADED"],
+        symbols: ["▤", "❖", "✦"]
     )
 
     static let saaPll = FieldNote(
         code: "VRD // PLL",
         title: "SAA7115H TV-MODE PLL",
-        summary: "Switches the Philips SAA7115H horizontal sync PLL to tight crystal TV mode (0x08=0x60) for cleaner vertical edges from a live camera tube, vs VCR mode (0x78) for wobbly tapes.",
-        chainNote: "Keep ON for your live Hitachi VK-C830 camera."
+        summary: "Locks the Philips SAA7115H horizontal sync loop to tight crystal TV mode (0x08=0x60) for crisp vertical edges on a live Saticon camera.",
+        bullets: [
+            "ON (0x60): crisp live camera geometry",
+            "OFF (0x78): loose VCR tracking mode",
+            "Sent live over USB-C UDP :12346"
+        ],
+        nodes: ["SYNC", "TV-PLL", "STABLE"],
+        symbols: ["∿", "⌖", "◆"]
     )
 
     static let saaPga = FieldNote(
         code: "VRD // PGA",
-        title: "MANUAL ANALOG PGA GAIN",
-        summary: "Locks the VRD-MC3's analog input amplifier (0x03=0x71) so automatic gain doesn't pump exposure when lamps or bright highlights enter the Saticon frame.",
-        chainNote: "Turn ON and dial 0x04 gain manually for rock-steady cinema exposure."
+        title: "MANUAL ANALOG PGA",
+        summary: "Disables automatic analog gain pumping (0x03=0x71) so bright lamps or windows entering the Saticon frame never cause sudden exposure shifts.",
+        bullets: [
+            "Locks actual analog front-end amp",
+            "Dial 0x04 gain cleanly by eye",
+            "Prevents highlight breathing"
+        ],
+        nodes: ["ANALOG", "LOCK 0x04", "9-BIT"],
+        symbols: ["~", "⊞", "◈"]
     )
 
     static let recording = FieldNote(
         code: "REC // DISK",
-        title: "INTERNAL MASTER RECORDING",
-        summary: "Captures the exact processed 1440×1080p59.94 feed (with optional mic audio) directly to your iPhone Photos Library — works standalone OR simultaneously during a YouTube Live stream!",
-        chainNote: "HEVC 45M (~330 MB/min) is ideal for long shoots; Apple ProRes 422 gives zero-compromise editing masters. Clips also back up to Files if Photos access is off."
+        title: "INTERNAL MASTER REC",
+        summary: "Captures the full processed 1440×1080p59.94 feed with optional AAC mic audio straight to Photos — standalone OR simultaneously while live!",
+        bullets: [
+            "HEVC 45M (~330 MB/min) or ProRes 422",
+            "Wall-clock PTS — never drifts speed",
+            "Auto-backups to Files if Photos off"
+        ],
+        nodes: ["59.94p", "HEVC/PR", "PHOTOS"],
+        symbols: ["◈", "●", "✓"]
     )
 
     static let streaming = FieldNote(
         code: "NET // RTMP",
-        title: "YOUTUBE LIVE STREAMING",
-        summary: "Pushes hardware H.264 59.94p RTMP out over 5G or Wi-Fi at the same time your USB-C Ethernet port receives the 22 Mbps VRD-MC3 feed.",
-        chainNote: "Enable 'Auto-Record When Live' to automatically save a clean local master every time you go live."
+        title: "YOUTUBE LIVE RTMP",
+        summary: "Pushes hardware H.264 59.94p RTMP out over 5G or Wi-Fi simultaneously while USB-C Ethernet ingests the 22 Mbps Sony VRD-MC3 feed.",
+        bullets: [
+            "Enable Auto-Record for local masters",
+            "Built-in live chat right in dark margin",
+            "USB stays local-only (10.77.0.2)"
+        ],
+        nodes: ["5G/WIFI", "H.264", "YOUTUBE"],
+        symbols: ["⌁", "▶", "◉"]
     )
 }
 
 // ============================================================================
-// AETHERIC SKY-GLASS BACKDROP: Translucent Diagonal Light-Shards + Micro-Ruler
-// Lives strictly in the margins around the 4:3 feed — serene, luminous Y2K zen!
+// VECTOR SHAPES: Crisp Diamond + 45° Chamfered Glass Blade
 // ============================================================================
-struct AethericPrismBackdropView: View {
+struct DiamondShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct ChamferedBladeShape: Shape {
+    var notch: CGFloat = 14
+    func path(in rect: CGRect) -> Path {
+        let n = min(notch, min(rect.width, rect.height) * 0.25)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - n, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + n))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + n, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - n))
+        p.closeSubpath()
+        return p
+    }
+}
+
+// ============================================================================
+// TACTILE OPTICAL FILM GRAIN GENERATOR (Cached 128x128 tile — zero CPU per frame!)
+// ============================================================================
+enum OpticalGrainCache {
+    static let tileImage: UIImage = {
+        let sz = 128
+        var bytes = [UInt8](repeating: 128, count: sz * sz * 4)
+        var state: UInt32 = 0x1983_C830
+        for i in 0..<(sz * sz) {
+            // Fast xorshift32 + 2-tap triangular approximation for organic optical vellum grain
+            state ^= state << 13; state ^= state >> 17; state ^= state << 5
+            let a = Int(state & 0xFF)
+            state ^= state << 13; state ^= state >> 17; state ^= state << 5
+            let b = Int(state & 0xFF)
+            let v = UInt8((a + b) >> 1)
+            let off = i * 4
+            bytes[off]     = v
+            bytes[off + 1] = v
+            bytes[off + 2] = v
+            bytes[off + 3] = 255
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        if let provider = CGDataProvider(data: Data(bytes) as CFData),
+           let cg = CGImage(
+               width: sz, height: sz, bitsPerComponent: 8, bitsPerPixel: 32,
+               bytesPerRow: sz * 4, space: colorSpace, bitmapInfo: bitmapInfo,
+               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+           ) {
+            return UIImage(cgImage: cg)
+        }
+        return UIImage()
+    }()
+}
+
+// ============================================================================
+// VIRIDIAN-BOTANICAL ATMOSPHERE BACKDROP
+// Luminous emerald-celadon light-shafts, procedural Japanese fern & ginkgo
+// silhouettes, halftone dot-matrix, diagonal micro-weave, orbital drafting
+// rings, giant whispered '83', bottom ruler ticks, and optical film grain!
+// ============================================================================
+struct BotanicalAtmosphereView: View {
     let isLive: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isLive)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let drift = isLive ? CGFloat(sin(t * 0.22) * 14.0) : 0.0
+        ZStack {
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !isLive)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let drift = isLive ? CGFloat(sin(t * 0.18) * 10.0) : 0.0
 
-            Canvas { ctx, size in
-                // 1. Deep nocturnal cerulean twilight gradient
-                let bgRect = CGRect(origin: .zero, size: size)
-                ctx.fill(
-                    Path(bgRect),
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            Color(red: 0.020, green: 0.042, blue: 0.082),
-                            Color(red: 0.045, green: 0.112, blue: 0.205),
-                            Color(red: 0.022, green: 0.052, blue: 0.105)
-                        ]),
-                        startPoint: CGPoint(x: 0, y: 0),
-                        endPoint: CGPoint(x: size.width, y: size.height)
-                    )
-                )
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
 
-                // 2. Soft aetheric diagonal prism light-shards (glacial cerulean & pearl mist)
-                let shards: [(CGFloat, CGFloat, CGFloat, Double)] = [
-                    (-0.08, 0.22, 0.14, 0.11),
-                    ( 0.12, 0.36, 0.07, 0.07),
-                    ( 0.66, 0.92, 0.18, 0.12),
-                    ( 0.80, 1.06, 0.09, 0.09),
-                    ( 0.38, 0.56, 0.05, 0.05)
-                ]
-                for (x0f, x1f, slant, alpha) in shards {
-                    var p = Path()
-                    let x0 = size.width * x0f + drift
-                    let x1 = size.width * x1f + drift
-                    let dx = size.width * slant
-                    p.move(to: CGPoint(x: x0 + dx, y: 0))
-                    p.addLine(to: CGPoint(x: x1 + dx, y: 0))
-                    p.addLine(to: CGPoint(x: x1 - dx, y: size.height))
-                    p.addLine(to: CGPoint(x: x0 - dx, y: size.height))
-                    p.closeSubpath()
+                    // 1. Deep pine-viridian / jade twilight gradient
                     ctx.fill(
-                        p,
+                        Path(CGRect(origin: .zero, size: size)),
                         with: .linearGradient(
                             Gradient(colors: [
-                                CyberTheme.pearl.opacity(alpha * 1.15),
-                                CyberTheme.skyMist.opacity(alpha * 0.75),
-                                Color.clear
+                                Color(red: 0.024, green: 0.095, blue: 0.095),
+                                Color(red: 0.055, green: 0.195, blue: 0.175),
+                                Color(red: 0.020, green: 0.075, blue: 0.080)
                             ]),
-                            startPoint: CGPoint(x: x0 + dx, y: 0),
-                            endPoint: CGPoint(x: x1 - dx, y: size.height)
+                            startPoint: CGPoint(x: 0, y: 0),
+                            endPoint: CGPoint(x: w, y: h)
                         )
                     )
-                }
 
-                // 3. Ethereal horizontal optical horizon hairline
-                let horY = size.height * 0.14
-                var hor = Path()
-                hor.move(to: CGPoint(x: 0, y: horY))
-                hor.addLine(to: CGPoint(x: size.width, y: horY))
-                ctx.stroke(hor, with: .color(CyberTheme.pearl.opacity(0.14)), lineWidth: 0.75)
+                    // Left & Right soft conservatory radial glow pools (keeps center dark behind feed!)
+                    let glowL = Path(ellipseIn: CGRect(x: -w * 0.15, y: -h * 0.10, width: w * 0.45, height: h * 0.85))
+                    ctx.fill(glowL, with: .radialGradient(
+                        Gradient(colors: [CyberTheme.jade.opacity(0.18), .clear]),
+                        center: CGPoint(x: w * 0.07, y: h * 0.28),
+                        startRadius: 8, endRadius: max(w, h) * 0.36
+                    ))
+                    let glowR = Path(ellipseIn: CGRect(x: w * 0.68, y: h * 0.12, width: w * 0.48, height: h * 0.90))
+                    ctx.fill(glowR, with: .radialGradient(
+                        Gradient(colors: [CyberTheme.celadon.opacity(0.19), .clear]),
+                        center: CGPoint(x: w * 0.92, y: h * 0.62),
+                        startRadius: 8, endRadius: max(w, h) * 0.38
+                    ))
 
-                // 4. Crisp Y2K bottom telemetry ruler ticks (subtle architectural framing!)
-                let tickY = size.height - 8
-                var ruler = Path()
-                ruler.move(to: CGPoint(x: 12, y: tickY))
-                ruler.addLine(to: CGPoint(x: size.width - 12, y: tickY))
-                var x: CGFloat = 16
-                var idx = 0
-                while x < size.width - 16 {
-                    let h: CGFloat = (idx % 5 == 0) ? 5.5 : 2.8
-                    ruler.move(to: CGPoint(x: x, y: tickY))
-                    ruler.addLine(to: CGPoint(x: x, y: tickY - h))
-                    x += 12
-                    idx += 1
+                    // 2. Translucent diagonal celadon & sun-mist prism shafts
+                    let shafts: [(CGFloat, CGFloat, CGFloat, Double)] = [
+                        (-0.07, 0.14, 0.16, 0.10),
+                        ( 0.06, 0.19, 0.11, 0.06),
+                        ( 0.72, 0.93, 0.18, 0.11),
+                        ( 0.85, 1.04, 0.12, 0.07)
+                    ]
+                    for (x0f, x1f, sl, a) in shafts {
+                        var p = Path()
+                        let x0 = w * x0f + drift
+                        let x1 = w * x1f + drift
+                        let dx = w * sl
+                        p.move(to: CGPoint(x: x0 + dx, y: 0))
+                        p.addLine(to: CGPoint(x: x1 + dx, y: 0))
+                        p.addLine(to: CGPoint(x: x1 - dx, y: h))
+                        p.addLine(to: CGPoint(x: x0 - dx, y: h))
+                        p.closeSubpath()
+                        ctx.fill(p, with: .linearGradient(
+                            Gradient(colors: [CyberTheme.celadon.opacity(a), CyberTheme.jade.opacity(a * 0.55), .clear]),
+                            startPoint: CGPoint(x: x0 + dx, y: 0),
+                            endPoint: CGPoint(x: x1 - dx, y: h)
+                        ))
+                    }
+
+                    // 3. Architectural Halftone Dot-Matrix fading gently in outer margins
+                    var dots = Path()
+                    let step: CGFloat = 16
+                    var y: CGFloat = 20
+                    while y < h - 20 {
+                        var x: CGFloat = 18
+                        while x < w - 18 {
+                            let edge = abs((x / w) - 0.5) * 2.0
+                            if edge > 0.42 || h > w {
+                                dots.addRect(CGRect(x: x, y: y, width: 1.2, height: 1.2))
+                            }
+                            x += step
+                        }
+                        y += step
+                    }
+                    ctx.fill(dots, with: .color(CyberTheme.celadon.opacity(0.14)))
+
+                    // 4. Subtle diagonal botanical micro-weave along top & bottom bands
+                    var weave = Path()
+                    var wx: CGFloat = -24
+                    while wx < w + 24 {
+                        weave.move(to: CGPoint(x: wx, y: 0))
+                        weave.addLine(to: CGPoint(x: wx + 22, y: 22))
+                        weave.move(to: CGPoint(x: wx, y: h - 22))
+                        weave.addLine(to: CGPoint(x: wx + 22, y: h))
+                        wx += 16
+                    }
+                    ctx.stroke(weave, with: .color(CyberTheme.celadon.opacity(0.07)), lineWidth: 0.75)
+
+                    // 5. Procedural Japanese Fern Fronds & Veined Ginkgo Leaves in outer margins!
+                    if w > h {
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), angleDeg: -58, length: h * 0.70, leaflets: 9, curve: -0.26)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), angleDeg: 132, length: h * 0.68, leaflets: 9, curve: 0.24)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.89, y: h * 0.86), scale: 48, angleDeg: -128)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.08, y: h * 0.13), scale: 38, angleDeg: 42)
+                    } else {
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), angleDeg: -56, length: w * 0.78, leaflets: 9, curve: -0.22)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), angleDeg: 144, length: w * 0.68, leaflets: 8, curve: 0.20)
+                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.86, y: h * 0.93), scale: 46, angleDeg: -122)
+                    }
+
+                    // 6. Giant golden-ratio orbital drafting arcs
+                    let arc1 = Path(ellipseIn: CGRect(x: -w * 0.22, y: -h * 0.45, width: w * 0.58, height: h * 1.60))
+                    ctx.stroke(arc1, with: .color(CyberTheme.pearl.opacity(0.11)), lineWidth: 0.8)
+                    let arc2 = Path(ellipseIn: CGRect(x: w * 0.64, y: -h * 0.18, width: w * 0.62, height: h * 1.56))
+                    ctx.stroke(arc2, with: .color(CyberTheme.jade.opacity(0.15)), lineWidth: 0.85)
+                    let arc3 = Path(ellipseIn: CGRect(x: w * 0.72, y: h * 0.04, width: w * 0.46, height: h * 1.12))
+                    ctx.stroke(arc3, with: .color(CyberTheme.copper.opacity(0.12)), lineWidth: 0.8)
+
+                    // 7. Top & Bottom fine optical drafting hairlines + micro-tick scale + corner crosshairs (+)
+                    var frameLines = Path()
+                    frameLines.move(to: CGPoint(x: 16, y: 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: 12))
+                    frameLines.move(to: CGPoint(x: 16, y: h - 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: h - 12))
+                    var tx: CGFloat = 22
+                    var idx = 0
+                    while tx < w - 22 {
+                        let th: CGFloat = (idx % 5 == 0) ? 6.0 : 2.8
+                        frameLines.move(to: CGPoint(x: tx, y: h - 12))
+                        frameLines.addLine(to: CGPoint(x: tx, y: h - 12 - th))
+                        tx += 14
+                        idx += 1
+                    }
+                    ctx.stroke(frameLines, with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
+
+                    var crosses = Path()
+                    for pt in [CGPoint(x: 20, y: 20), CGPoint(x: w - 20, y: 20), CGPoint(x: 20, y: h - 22), CGPoint(x: w - 20, y: h - 22)] {
+                        crosses.move(to: CGPoint(x: pt.x - 4.5, y: pt.y)); crosses.addLine(to: CGPoint(x: pt.x + 4.5, y: pt.y))
+                        crosses.move(to: CGPoint(x: pt.x, y: pt.y - 4.5)); crosses.addLine(to: CGPoint(x: pt.x, y: pt.y + 4.5))
+                    }
+                    ctx.stroke(crosses, with: .color(CyberTheme.copper.opacity(0.55)), lineWidth: 0.85)
                 }
-                ctx.stroke(ruler, with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
             }
+
+            // 8. Tactile Fine Optical Paper / Film Grain Overlay (zero CPU per frame!)
+            Image(uiImage: OpticalGrainCache.tileImage)
+                .resizable(resizingMode: .tile)
+                .blendMode(.overlay)
+                .opacity(0.085)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
-}
 
-/// Delicate segmented phosphor sweep-arc motif (1983 Saticon electron beam plume!)
-struct SaticonPhosphorArcView: View {
-    let accent: Color
+    private static func drawFernFrond(
+        in ctx: inout GraphicsContext,
+        origin: CGPoint,
+        angleDeg: Double,
+        length: CGFloat,
+        leaflets: Int,
+        curve: Double
+    ) {
+        let rad0 = angleDeg * .pi / 180.0
+        let steps = 24
+        var stemPts: [CGPoint] = []
+        var stemPath = Path()
+        for i in 0...steps {
+            let f = Double(i) / Double(steps)
+            let ang = rad0 + curve * f
+            let pt = CGPoint(
+                x: origin.x + CGFloat(cos(ang)) * length * CGFloat(f),
+                y: origin.y + CGFloat(sin(ang)) * length * CGFloat(f)
+            )
+            stemPts.append(pt)
+            if i == 0 { stemPath.move(to: pt) } else { stemPath.addLine(to: pt) }
+        }
+        ctx.stroke(stemPath, with: .color(CyberTheme.celadon.opacity(0.16)), lineWidth: 0.9)
 
-    var body: some View {
-        Canvas { ctx, size in
-            let segments = 14
-            for i in 0..<segments {
-                let f = CGFloat(i) / CGFloat(segments - 1)
-                let y = size.height * (0.08 + f * 0.84)
-                let arch = sin(f * .pi)
-                let segW = max(3.0, size.width * (0.18 + 0.72 * arch))
-                let xOff = (size.width - segW) * (0.5 - 0.18 * (f - 0.5))
-                let h = max(1.6, size.height / CGFloat(segments * 2))
-                let r = CGRect(x: xOff, y: y, width: segW, height: h)
-                ctx.fill(Path(r), with: .color(accent.opacity(0.16 + 0.34 * arch)))
+        for k in 1...leaflets {
+            let f = 0.14 + 0.80 * (Double(k) / (Double(leaflets) + 0.5))
+            let idx = min(steps - 1, Int(f * Double(steps)))
+            let p0 = stemPts[idx]
+            let tang = rad0 + curve * f
+            let env = pow(sin(f * .pi), 0.75)
+            let llen = length * 0.24 * CGFloat(0.45 + 0.85 * env)
+            let lw = max(2.8, llen * 0.24)
+
+            for side in [-1.0, 1.0] {
+                let lang = tang + side * (0.68 - 0.16 * f)
+                let ex = p0.x + CGFloat(cos(lang)) * llen
+                let ey = p0.y + CGFloat(sin(lang)) * llen
+                let mx = (p0.x + ex) * 0.5
+                let my = (p0.y + ey) * 0.5
+                let nx = CGFloat(-sin(lang)) * lw
+                let ny = CGFloat( cos(lang)) * lw
+
+                var leaf = Path()
+                leaf.move(to: p0)
+                leaf.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: mx + nx, y: my + ny))
+                leaf.addQuadCurve(to: p0, control: CGPoint(x: mx - nx * 0.7, y: my - ny * 0.7))
+                leaf.closeSubpath()
+
+                ctx.fill(leaf, with: .color(CyberTheme.celadon.opacity(0.095)))
+                ctx.stroke(leaf, with: .color(CyberTheme.celadon.opacity(0.13)), lineWidth: 0.6)
+
+                var vein = Path()
+                vein.move(to: p0); vein.addLine(to: CGPoint(x: ex, y: ey))
+                ctx.stroke(vein, with: .color(CyberTheme.pearl.opacity(0.10)), lineWidth: 0.5)
             }
         }
-        .allowsHitTesting(false)
+    }
+
+    private static func drawGinkgoLeaf(
+        in ctx: inout GraphicsContext,
+        center: CGPoint,
+        scale: CGFloat,
+        angleDeg: Double
+    ) {
+        let rad = angleDeg * .pi / 180.0
+        let steps = 18
+        var pts: [CGPoint] = [center]
+        var fan = Path()
+        fan.move(to: center)
+        for i in 0...steps {
+            let f = Double(i) / Double(steps)
+            let a = rad + (f - 0.5) * 1.45
+            let notch = 1.0 - 0.18 * exp(-pow((f - 0.5) / 0.08, 2.0))
+            let r = scale * CGFloat(notch * (0.94 + 0.06 * sin(f * .pi * 6.0)))
+            let pt = CGPoint(x: center.x + CGFloat(cos(a)) * r, y: center.y + CGFloat(sin(a)) * r)
+            pts.append(pt)
+            fan.addLine(to: pt)
+        }
+        fan.closeSubpath()
+        ctx.fill(fan, with: .color(CyberTheme.celadon.opacity(0.095)))
+        ctx.stroke(fan, with: .color(CyberTheme.celadon.opacity(0.16)), lineWidth: 0.7)
+
+        var veins = Path()
+        for i in stride(from: 2, to: pts.count - 1, by: 3) {
+            veins.move(to: center); veins.addLine(to: pts[i])
+        }
+        veins.move(to: center)
+        veins.addLine(to: CGPoint(x: center.x - CGFloat(cos(rad)) * scale * 0.45,
+                                  y: center.y - CGFloat(sin(rad)) * scale * 0.45))
+        ctx.stroke(veins, with: .color(CyberTheme.pearl.opacity(0.12)), lineWidth: 0.6)
     }
 }
 
 // ============================================================================
-// SIGNATURE GEOMETRIC MOTIF: Wireframe Saticon Pickup Tube & Deflection Reticle
-// Clean, calm, retro-futuristic technical art for the opposite dark margin!
+// KINETIC 360° SATICON DEFLECTION ASTROLABE + SEGMENTED PHOSPHOR PLUME
 // ============================================================================
-struct SaticonTubeWireframeView: View {
+struct SaticonAstrolabeView: View {
     let isLive: Bool
     let isRecording: Bool
     let accent: Color
@@ -369,114 +708,173 @@ struct SaticonTubeWireframeView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isLive && !isRecording)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = (isLive || isRecording) ? (t * 0.45) : 0.35
+            let phase = (isLive || isRecording) ? (t * 0.42) : 0.28
 
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                let r = min(size.width, size.height) * 0.42
+                let r = min(size.width, size.height) * 0.38
 
-                // Outer copper precision ring
-                let outer = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-                ctx.stroke(outer, with: .color(CyberTheme.copper.opacity(0.65)), lineWidth: 1.0)
+                // Outer 360° graduated degree ring (36 ticks!)
+                let rOut = r * 1.18
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - rOut, y: c.y - rOut, width: rOut * 2, height: rOut * 2)),
+                           with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
+                for deg in stride(from: 0, to: 360, by: 10) {
+                    let rad = Double(deg) * .pi / 180.0
+                    let len: CGFloat = (deg % 30 == 0) ? 5.5 : 2.6
+                    var tk = Path()
+                    tk.move(to: CGPoint(x: c.x + CGFloat(cos(rad)) * rOut, y: c.y + CGFloat(sin(rad)) * rOut))
+                    tk.addLine(to: CGPoint(x: c.x + CGFloat(cos(rad)) * (rOut + len), y: c.y + CGFloat(sin(rad)) * (rOut + len)))
+                    ctx.stroke(tk, with: .color(deg % 90 == 0 ? CyberTheme.copper.opacity(0.70) : CyberTheme.celadon.opacity(0.30)), lineWidth: 0.8)
+                }
 
-                // Inner Saticon target phosphor ring
-                let r2 = r * 0.62
-                let inner = Path(ellipseIn: CGRect(x: c.x - r2, y: c.y - r2, width: r2 * 2, height: r2 * 2))
-                ctx.stroke(inner, with: .color(accent.opacity(0.42)), lineWidth: 0.85)
+                // Segmented phosphor deflection plume arching on the left rim
+                let segs = 16
+                for i in 0..<segs {
+                    let f = CGFloat(i) / CGFloat(segs - 1)
+                    let arch = sin(f * .pi)
+                    let yy = c.y - r * 1.05 + f * (r * 2.1)
+                    let sw = max(3.0, (0.15 + 0.78 * arch) * r * 0.46)
+                    let xx = c.x - r * 0.96 - sw * 0.4 - 10 * (f - 0.5)
+                    ctx.fill(Path(CGRect(x: xx, y: yy, width: sw, height: 1.8)),
+                             with: .color(CyberTheme.celadon.opacity(0.12 + 0.44 * Double(arch))))
+                }
 
-                // 3 rotating electron-beam meridian ellipses (clean geometric wireframe!)
+                // Copper precision tube ring + jade inner target
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
+                           with: .color(CyberTheme.copper.opacity(0.84)), lineWidth: 1.0)
+                let r2 = r * 0.64
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r2, y: c.y - r2, width: r2 * 2, height: r2 * 2)),
+                           with: .color(accent.opacity(0.62)), lineWidth: 0.85)
+
+                // 3 rotating electron-beam meridian projection arcs
                 for i in 0..<3 {
                     let ang = phase + Double(i) * (.pi / 3.0)
-                    let rx = max(3.0, abs(cos(ang)) * r)
-                    let ell = Path(ellipseIn: CGRect(x: c.x - rx, y: c.y - r, width: rx * 2, height: r * 2))
-                    ctx.stroke(ell, with: .color(accent.opacity(0.24)), lineWidth: 0.75)
+                    let rx = max(5.0, CGFloat(abs(cos(ang))) * r)
+                    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - rx, y: c.y - r, width: rx * 2, height: r * 2)),
+                               with: .color(accent.opacity(0.36)), lineWidth: 0.75)
                 }
 
-                // 2 subtle latitude scan rings
-                for frac in [-0.46, 0.46] {
-                    let y = c.y + CGFloat(frac) * r
-                    let halfW = sqrt(max(0, 1.0 - frac * frac)) * r
+                // Subtle latitude scan lines
+                for frac in [-0.42, 0.0, 0.42] {
+                    let yy = c.y + CGFloat(frac) * r
+                    let hw = CGFloat(sqrt(max(0.0, 1.0 - frac * frac))) * r
                     var lat = Path()
-                    lat.move(to: CGPoint(x: c.x - halfW, y: y))
-                    lat.addLine(to: CGPoint(x: c.x + halfW, y: y))
-                    ctx.stroke(lat, with: .color(CyberTheme.inkDim.opacity(0.28)), lineWidth: 0.65)
+                    lat.move(to: CGPoint(x: c.x - hw, y: yy))
+                    lat.addLine(to: CGPoint(x: c.x + hw, y: yy))
+                    ctx.stroke(lat, with: .color(CyberTheme.pearl.opacity(0.20)), lineWidth: 0.65)
                 }
 
-                // 4:3 Active Raster Box centered inside the tube circle
-                let boxW = r * 0.84
-                let boxH = boxW * 0.75
-                let raster = Path(CGRect(x: c.x - boxW * 0.5, y: c.y - boxH * 0.5, width: boxW, height: boxH))
-                ctx.stroke(raster, with: .color(CyberTheme.copper.opacity(0.75)), style: StrokeStyle(lineWidth: 0.85, dash: [3, 2]))
+                // Active 4:3 Saticon raster frame inside tube circle
+                let bw = r * 0.86
+                let bh = bw * 0.75
+                ctx.stroke(Path(CGRect(x: c.x - bw * 0.5, y: c.y - bh * 0.5, width: bw, height: bh)),
+                           with: .color(CyberTheme.copperGlow.opacity(0.82)), lineWidth: 0.9)
 
-                // Crosshair ticks
-                var ticks = Path()
-                ticks.move(to: CGPoint(x: c.x - r * 1.12, y: c.y))
-                ticks.addLine(to: CGPoint(x: c.x - r * 0.90, y: c.y))
-                ticks.move(to: CGPoint(x: c.x + r * 0.90, y: c.y))
-                ticks.addLine(to: CGPoint(x: c.x + r * 1.12, y: c.y))
-                ticks.move(to: CGPoint(x: c.x, y: c.y - r * 1.12))
-                ticks.addLine(to: CGPoint(x: c.x, y: c.y - r * 0.90))
-                ticks.move(to: CGPoint(x: c.x, y: c.y + r * 0.90))
-                ticks.addLine(to: CGPoint(x: c.x, y: c.y + r * 1.12))
-                ctx.stroke(ticks, with: .color(CyberTheme.copper.opacity(0.8)), lineWidth: 1.0)
-
-                // Live center beam dot
-                let dotR: CGFloat = isRecording ? 3.2 : 2.2
-                let dot = Path(ellipseIn: CGRect(x: c.x - dotR, y: c.y - dotR, width: dotR * 2, height: dotR * 2))
-                ctx.fill(dot, with: .color(isRecording ? CyberTheme.tally : (isLive ? CyberTheme.mint : CyberTheme.copper)))
+                // Glowing live electron beam center
+                let dotR: CGFloat = isRecording ? 3.5 : 2.6
+                let dotCol = isRecording ? CyberTheme.tally : (isLive ? CyberTheme.mint : CyberTheme.copper)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - dotR, y: c.y - dotR, width: dotR * 2, height: dotR * 2)),
+                         with: .color(dotCol))
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - dotR * 2.1, y: c.y - dotR * 2.1, width: dotR * 4.2, height: dotR * 4.2)),
+                           with: .color(dotCol.opacity(0.45)), lineWidth: 0.8)
             }
         }
+        .allowsHitTesting(false)
     }
 }
 
 // ============================================================================
-// SIGNATURE Y2K FRAMED WINDOW: Hairline Copper Border + Micro-Scanline Titlebar
+// DELICATE VIEWFINDER CORNER REGISTRATION BRACKETS (⌜ ⌝ ⌞ ⌟)
 // ============================================================================
-struct CyberWindowFrame<Content: View>: View {
+struct ViewfinderBracketsOverlay: View {
+    let isTallyActive: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let c = isTallyActive ? CyberTheme.tally : CyberTheme.copper
+            let L: CGFloat = 16
+            let g: CGFloat = 3
+
+            ZStack {
+                Rectangle()
+                    .stroke(c.opacity(isTallyActive ? 0.82 : 0.45), lineWidth: 1)
+
+                Path { p in
+                    // Top-Left
+                    p.move(to: CGPoint(x: -g, y: -g + L)); p.addLine(to: CGPoint(x: -g, y: -g)); p.addLine(to: CGPoint(x: -g + L, y: -g))
+                    // Top-Right
+                    p.move(to: CGPoint(x: w + g - L, y: -g)); p.addLine(to: CGPoint(x: w + g, y: -g)); p.addLine(to: CGPoint(x: w + g, y: -g + L))
+                    // Bottom-Left
+                    p.move(to: CGPoint(x: -g, y: h + g - L)); p.addLine(to: CGPoint(x: -g, y: h + g)); p.addLine(to: CGPoint(x: -g + L, y: h + g))
+                    // Bottom-Right
+                    p.move(to: CGPoint(x: w + g - L, y: h + g)); p.addLine(to: CGPoint(x: w + g, y: h + g)); p.addLine(to: CGPoint(x: w + g, y: h + g - L))
+                }
+                .stroke(c, lineWidth: isTallyActive ? 2.0 : 1.25)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// ============================================================================
+// 45° CHAMFERED FROSTED MICA GLASS BLADE
+// ============================================================================
+struct ChamferedGlassBlade<Content: View>: View {
+    let code: String
     let title: String
-    let subtitle: String?
     let accent: Color
     var onClose: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let shape = ChamferedBladeShape(notch: 14)
+
         VStack(spacing: 0) {
-            // Slanted Y2K terminal header bar with subtle horizontal scanline rule
-            HStack(spacing: 6) {
+            // Micro-scanline architectural titlebar with diagonal left bar & corner diamond
+            HStack(spacing: 8) {
                 Rectangle()
                     .fill(accent)
-                    .frame(width: 3, height: 11)
-                Text(title)
-                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                    .tracking(1.2)
-                    .foregroundColor(CyberTheme.ink)
-                    .lineLimit(1)
-                if let sub = subtitle, !sub.isEmpty {
-                    Text(sub)
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .frame(width: 4, height: 22)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(code)
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .tracking(1.1)
                         .foregroundColor(accent)
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .tracking(0.5)
+                        .foregroundColor(CyberTheme.ink)
                         .lineLimit(1)
                 }
+
                 Spacer(minLength: 4)
+
+                DiamondShape()
+                    .fill(CyberTheme.copperGlow.opacity(0.85))
+                    .frame(width: 6, height: 6)
+
                 if let close = onClose {
                     Button(action: close) {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundColor(CyberTheme.inkDim)
                             .frame(width: 20, height: 20)
-                            .background(CyberTheme.voidBg.opacity(0.6))
+                            .background(CyberTheme.voidBg.opacity(0.55))
                             .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
                     }
+                    .padding(.trailing, 8)
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.leading, 4)
             .padding(.vertical, 6)
             .background(
                 ZStack {
                     CyberTheme.headerBg
-                    // Subtle Y2K micro-scanline bands inside header only
-                    VStack(spacing: 2) {
-                        ForEach(0..<5, id: \.self) { _ in
+                    VStack(spacing: 2.5) {
+                        ForEach(0..<6, id: \.self) { _ in
                             Rectangle().fill(Color.white.opacity(0.035)).frame(height: 1)
                         }
                     }
@@ -489,73 +887,235 @@ struct CyberWindowFrame<Content: View>: View {
         }
         .background(
             ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                CyberTheme.glass
-            }
-        )
-        .overlay(
-            Rectangle().stroke(CyberTheme.copper.opacity(0.88), lineWidth: 1)
-        )
-        .overlay(
-            // Crisp inner pearl-ice hairline for aetheric glass depth
-            Rectangle().inset(by: 2).stroke(CyberTheme.pearl.opacity(0.18), lineWidth: 0.6)
+                shape.fill(.ultraThinMaterial)
+                shape.fill(CyberTheme.glass)
+                // Micro-dot architectural paper texture inside glass blade
+                Canvas { ctx, sz in
+                    var dots = Path()
+                    var yy: CGFloat = 42
+                    while yy < sz.height - 10 {
+                        var xx: CGFloat = 12
+                        while xx < sz.width - 10 {
+                            dots.addRect(CGRect(x: xx, y: yy, width: 1, height: 1))
+                            xx += 16
+                        }
+                        yy += 16
+                    }
+                    ctx.fill(dots, with: .color(CyberTheme.celadon.opacity(0.11)))
+                }
                 .allowsHitTesting(false)
+                Image(uiImage: OpticalGrainCache.tileImage)
+                    .resizable(resizingMode: .tile)
+                    .blendMode(.overlay)
+                    .opacity(0.065)
+                    .allowsHitTesting(false)
+            }
+            .clipShape(shape)
         )
-        .shadow(color: CyberTheme.skyMist.opacity(0.12), radius: 10, x: 0, y: 0)
+        .overlay(shape.stroke(CyberTheme.copper.opacity(0.90), lineWidth: 1.0))
+        .shadow(color: CyberTheme.jade.opacity(0.10), radius: 10, x: 0, y: 0)
     }
 }
 
-/// Opposite-side Editorial Field Note Card (explains what any category or control does!).
-struct FieldNotePanel: View {
+// ============================================================================
+// CUSTOM SCULPTED 20-SEGMENT TOUCH-DRAGGABLE OPTICAL PLASMA METER
+// (Replaces every generic iOS slider!)
+// ============================================================================
+struct SegmentedPlasmaMeter: View {
+    let label: String
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    let pct: Bool
+    var signed: Bool = false
+    var suffix: String = ""
+    let accent: Color
+    let isNoteActive: Bool
+    let onInspect: () -> Void
+
+    private let segments = 20
+
+    private var fraction: Double {
+        let span = max(1e-5, range.upperBound - range.lowerBound)
+        return Double(min(max((value - range.lowerBound) / span, 0), 1))
+    }
+
+    private var formattedValue: String {
+        if pct {
+            let p = Int(round(value * 100))
+            return (signed && p > 0 ? "+" : "") + "\(p)%"
+        }
+        return (signed && value > 0 ? "+" : "") + String(format: "%.2f", value) + suffix
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(CyberTheme.ink.opacity(0.92))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(formattedValue)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(accent)
+                SpecQuestionBadge(active: isNoteActive, action: onInspect)
+            }
+
+            // Touch-draggable 20-segment phosphor meter!
+            GeometryReader { geo in
+                let lit = Int(round(fraction * Double(segments)))
+                VStack(spacing: 3) {
+                    HStack(spacing: 2.5) {
+                        ForEach(0..<segments, id: \.self) { i in
+                            let isLit = (i < lit)
+                            let isLead = (i == lit - 1 && lit > 0)
+                            let isHot = (i >= lit - 4 && isLit)
+                            Rectangle()
+                                .fill(isLead ? CyberTheme.pearl : (isLit ? accent.opacity(isHot ? 0.92 : 0.65) : CyberTheme.pearl.opacity(0.14)))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: isLit ? 9.5 : 5.5)
+                        }
+                    }
+                    .frame(height: 11, alignment: .center)
+
+                    Rectangle().fill(CyberTheme.pearl.opacity(0.16)).frame(height: 0.6)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { g in
+                            let f = min(max(g.location.x / max(1, geo.size.width), 0), 1)
+                            let next = range.lowerBound + Float(f) * (range.upperBound - range.lowerBound)
+                            value = next
+                        }
+                )
+            }
+            .frame(height: 18)
+        }
+    }
+}
+
+/// Custom Sculpted Architectural Switch (`[ ON ]` / `[ — ]`) — zero default iOS green toggles!
+struct ArchitecturalSwitch: View {
+    let label: String
+    @Binding var isOn: Bool
+    let isNoteActive: Bool
+    let onInspect: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(CyberTheme.ink.opacity(0.92))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                SpecQuestionBadge(active: isNoteActive, action: onInspect)
+                Button(action: { isOn.toggle() }) {
+                    Text(isOn ? "[ ON ]" : "[ — ]")
+                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                        .foregroundColor(isOn ? CyberTheme.mint : CyberTheme.inkDim)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(isOn ? CyberTheme.mint.opacity(0.14) : Color.clear)
+                        .overlay(Rectangle().stroke(isOn ? CyberTheme.mint.opacity(0.65) : CyberTheme.celadon.opacity(0.20), lineWidth: 0.75))
+                }
+            }
+            Rectangle().fill(CyberTheme.celadon.opacity(0.14)).frame(height: 0.6)
+        }
+    }
+}
+
+struct SpecQuestionBadge: View {
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("?")
+                .font(.system(size: 9, weight: .black, design: .monospaced))
+                .foregroundColor(active ? CyberTheme.deepInk : CyberTheme.jade)
+                .frame(width: 15, height: 15)
+                .background(active ? CyberTheme.jade : CyberTheme.voidBg.opacity(0.55))
+                .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.75), lineWidth: 0.75))
+        }
+    }
+}
+
+// ============================================================================
+// OPPOSITE-SIDE EDITORIAL SPECIFICATION PLATE + VECTOR SIGNAL-FLOW DIAGRAM
+// ============================================================================
+struct EditorialSpecPlate: View {
     let note: FieldNote
     let onDismiss: () -> Void
 
     var body: some View {
-        CyberWindowFrame(title: note.code, subtitle: "GUIDE", accent: CyberTheme.ice, onClose: onDismiss) {
-            ZStack(alignment: .trailing) {
-                // Subtle whispered vertical architectural label & phosphor arc in the frosted background
-                HStack(spacing: 2) {
-                    SaticonPhosphorArcView(accent: CyberTheme.pearl)
-                        .frame(width: 24, height: 110)
-                        .opacity(0.45)
-                    Text(note.code)
-                        .font(.system(size: 10, weight: .black, design: .monospaced))
-                        .tracking(2.0)
-                        .foregroundColor(CyberTheme.pearl.opacity(0.10))
-                        .rotationEffect(.degrees(-90))
-                        .fixedSize()
-                }
-                .padding(.trailing, 4)
-                .allowsHitTesting(false)
+        ChamferedGlassBlade(code: note.code, title: note.title, accent: CyberTheme.jade, onClose: onDismiss) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Mini 3-Node Vector Signal-Flow Schematic (2002 Japanese hardware manual charm!)
+                    HStack(spacing: 0) {
+                        ForEach(0..<min(3, note.nodes.count), id: \.self) { idx in
+                            let col: Color = (idx == 0) ? CyberTheme.copper : (idx == 1 ? CyberTheme.jade : CyberTheme.mint)
+                            VStack(spacing: 4) {
+                                ZStack {
+                                    Circle()
+                                        .stroke(col.opacity(0.88), lineWidth: 1)
+                                        .frame(width: 26, height: 26)
+                                    Text(idx < note.symbols.count ? note.symbols[idx] : "◆")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundColor(col)
+                                }
+                                Text(note.nodes[idx])
+                                    .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                                    .foregroundColor(col)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(note.title)
-                            .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundColor(CyberTheme.copper)
-
-                        Text(note.summary)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundColor(CyberTheme.ink.opacity(0.95))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .lineSpacing(2.2)
-
-                        Rectangle().fill(CyberTheme.copperDim).frame(height: 0.75)
-
-                        HStack(alignment: .top, spacing: 5) {
-                            Text("▸")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(CyberTheme.mint)
-                            Text(note.chainNote)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(CyberTheme.inkDim)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .lineSpacing(1.6)
+                            if idx < 2 {
+                                Rectangle()
+                                    .fill(CyberTheme.pearl.opacity(0.45))
+                                    .frame(height: 1)
+                                    .frame(maxWidth: 16)
+                                    .offset(y: -7)
+                            }
                         }
                     }
-                    .padding(10)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
+                    .background(CyberTheme.voidBg.opacity(0.58))
+                    .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.24), lineWidth: 0.75))
+
+                    Text(note.summary)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(CyberTheme.ink.opacity(0.94))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(2.2)
+
+                    Rectangle().fill(CyberTheme.copperDim).frame(height: 0.75)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(note.bullets.enumerated()), id: \.offset) { idx, line in
+                            HStack(alignment: .top, spacing: 6) {
+                                DiamondShape()
+                                    .fill(idx == 0 ? CyberTheme.mint : CyberTheme.copper)
+                                    .frame(width: 5, height: 5)
+                                    .padding(.top, 4)
+                                Text(line)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundColor(idx == 0 ? CyberTheme.mint : CyberTheme.inkDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text("VK-C830  →  VRD-MC3  →  A19 PRO")
+                        .font(.system(size: 8, design: .monospaced))
+                        .foregroundColor(CyberTheme.celadon.opacity(0.42))
                 }
+                .padding(10)
             }
         }
     }
