@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.0</string>
+    <string>1.3.1</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -46,6 +46,8 @@
     <string>Receives live 22 Mbps Saticon video (UDP:5000) and controls the Sony VRD-MC3 (10.77.0.1:12346) over USB-C Ethernet.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Captures optional commentary audio while streaming live to YouTube.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Saves recorded 1440x1080p59.94 HEVC / Apple ProRes master clips directly to your Photos Library.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Saves recorded 1440x1080p59.94 HEVC / Apple ProRes master clips directly to your Photos Library.</string>
     <key>NSAppTransportSecurity</key>

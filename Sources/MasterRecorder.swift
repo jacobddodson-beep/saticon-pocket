@@ -12,9 +12,9 @@ enum RecordCodec: String, CaseIterable, Identifiable {
 }
 
 /// Records the processed 1440x1080p59.94 (or 1920x1080p59.94) Metal output straight into
-/// the iPhone 17 Pro Max Photos Library (with automatic Files app backup if Photos isn't authorized).
+/// the iPhone 17 Pro Max Photos Library (with automatic Files app backup).
 /// Works completely standalone OR simultaneously while streaming live to YouTube!
-final class MasterRecorder: ObservableObject {
+final class MasterRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     @Published var isRecording: Bool = false
     @Published var elapsedSeconds: Int = 0
     @Published var statusMessage: String = "Standby"
@@ -26,7 +26,8 @@ final class MasterRecorder: ObservableObject {
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
-    private var audioEngine: AVAudioEngine?
+    private var audioSession: AVCaptureSession?
+    private let audioQueue = DispatchQueue(label: "com.saticon.recaudio", qos: .userInitiated)
     private var currentURL: URL?
     private var startWallTime: CFTimeInterval = 0
     private var lastVideoPtsTicks: Int64 = -1
@@ -37,7 +38,32 @@ final class MasterRecorder: ObservableObject {
 
     func startRecording(width: Int, height: Int, codec: RecordCodec) {
         lock.lock()
-        guard !isRecording else {
+        let busy = (writer != nil)
+        let wantMic = includeMicAudio
+        lock.unlock()
+        guard !busy else { return }
+
+        if wantMic {
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            switch status {
+            case .authorized:
+                beginWriterSession(width: width, height: height, codec: codec, enableMic: true)
+            case .notDetermined:
+                DispatchQueue.main.async { self.statusMessage = "REQUESTING MIC ACCESS..." }
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    self?.beginWriterSession(width: width, height: height, codec: codec, enableMic: granted)
+                }
+            default:
+                beginWriterSession(width: width, height: height, codec: codec, enableMic: false)
+            }
+        } else {
+            beginWriterSession(width: width, height: height, codec: codec, enableMic: false)
+        }
+    }
+
+    private func beginWriterSession(width: Int, height: Int, codec: RecordCodec, enableMic: Bool) {
+        lock.lock()
+        guard writer == nil else {
             lock.unlock()
             return
         }
@@ -60,9 +86,9 @@ final class MasterRecorder: ObservableObject {
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
                 AVVideoColorPropertiesKey: [
-                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_SMPTE_C,
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                     AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_601_4
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
                 ]
             ]
             if codec == .prores422 {
@@ -86,74 +112,73 @@ final class MasterRecorder: ObservableObject {
             let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vIn, sourcePixelBufferAttributes: pbAttrs)
             guard w.canAdd(vIn) else {
                 lock.unlock()
+                DispatchQueue.main.async { self.statusMessage = "REC ERR: Cannot add video input" }
                 return
             }
             w.add(vIn)
 
-            // Optional real-time mic audio capture (gracefully degrades to video-only if mic unavailable)
+            // Optional native AVCaptureSession mic capture (100% crash-safe!)
             var aIn: AVAssetWriterInput? = nil
-            var engineToStart: AVAudioEngine? = nil
+            var capSession: AVCaptureSession? = nil
             var audioEnabled = false
-            if includeMicAudio {
-                let perm = AVAudioSession.sharedInstance().recordPermission
-                if perm == .granted || perm == .undetermined {
-                    do {
-                        let session = AVAudioSession.sharedInstance()
-                        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-                        try session.setActive(true)
-                        let eng = AVAudioEngine()
-                        let inNode = eng.inputNode
-                        let hwFmt = inNode.outputFormat(forBus: 0)
-                        if hwFmt.sampleRate > 0 && hwFmt.channelCount > 0 {
-                            let aSettings: [String: Any] = [
-                                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                                AVSampleRateKey: hwFmt.sampleRate,
-                                AVNumberOfChannelsKey: min(2, Int(hwFmt.channelCount)),
-                                AVEncoderBitRateKey: 192_000
-                            ]
-                            let candidateAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: aSettings)
-                            candidateAudio.expectsMediaDataInRealTime = true
-                            if w.canAdd(candidateAudio) {
-                                w.add(candidateAudio)
-                                aIn = candidateAudio
-                                engineToStart = eng
-                                audioEnabled = true
-                            }
+            if enableMic, let micDev = AVCaptureDevice.default(for: .audio) {
+                do {
+                    let avSess = AVAudioSession.sharedInstance()
+                    try avSess.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                    try avSess.setActive(true)
+
+                    let sess = AVCaptureSession()
+                    sess.automaticallyConfiguresApplicationAudioSession = false
+                    let devIn = try AVCaptureDeviceInput(device: micDev)
+                    let audOut = AVCaptureAudioDataOutput()
+                    audOut.setSampleBufferDelegate(self, queue: audioQueue)
+
+                    if sess.canAddInput(devIn) && sess.canAddOutput(audOut) {
+                        sess.addInput(devIn)
+                        sess.addOutput(audOut)
+
+                        let aSettings: [String: Any] = [
+                            AVFormatIDKey: kAudioFormatMPEG4AAC,
+                            AVSampleRateKey: 48000,
+                            AVNumberOfChannelsKey: 1,
+                            AVEncoderBitRateKey: 192_000
+                        ]
+                        let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: aSettings)
+                        candidate.expectsMediaDataInRealTime = true
+                        if w.canAdd(candidate) {
+                            w.add(candidate)
+                            aIn = candidate
+                            capSession = sess
+                            audioEnabled = true
                         }
-                    } catch {
-                        print("[MasterRecorder] Mic audio setup skipped (video-only): \(error)")
                     }
+                } catch {
+                    print("[MasterRecorder] Mic capture skipped (recording video-only): \(error)")
                 }
             }
 
-            w.startWriting()
+            guard w.startWriting() else {
+                let errMsg = w.error?.localizedDescription ?? "Writer start failed"
+                lock.unlock()
+                DispatchQueue.main.async { self.statusMessage = "REC ERR: \(errMsg)" }
+                return
+            }
             w.startSession(atSourceTime: .zero)
 
             self.writer = w
             self.videoInput = vIn
             self.audioInput = aIn
             self.adaptor = ad
+            self.audioSession = capSession
             self.currentURL = url
             self.startWallTime = 0
             self.lastVideoPtsTicks = -1
             self.lastAudioPtsTicks = -1
             self.hasAudioTrack = audioEnabled
-            self.audioEngine = engineToStart
             lock.unlock()
 
-            // Start AVAudioEngine tap outside lock so audio callbacks never deadlock
-            if let eng = engineToStart {
-                let inNode = eng.inputNode
-                let tapFmt = inNode.outputFormat(forBus: 0)
-                inNode.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { [weak self] pcmBuf, _ in
-                    self?.appendAudio(pcmBuffer: pcmBuf)
-                }
-                do {
-                    try eng.start()
-                } catch {
-                    inNode.removeTap(onBus: 0)
-                    print("[MasterRecorder] AVAudioEngine start failed (recording video-only): \(error)")
-                }
+            if let sess = capSession {
+                audioQueue.async { sess.startRunning() }
             }
 
             DispatchQueue.main.async {
@@ -174,8 +199,7 @@ final class MasterRecorder: ObservableObject {
         }
     }
 
-    /// Appends one processed field using real-time wall-clock PTS (with `fieldOffset = 0` or `1`
-    /// for Top/Bottom field spacing) so recordings ALWAYS play at exact 1.00x real-time speed!
+    /// Appends one processed field using real-time wall-clock PTS so recordings ALWAYS play at exact 1.00x speed!
     func append(pixelBuffer: CVPixelBuffer, fieldOffset: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
@@ -196,7 +220,7 @@ final class MasterRecorder: ObservableObject {
         ad.append(pixelBuffer, withPresentationTime: pts)
     }
 
-    private func appendAudio(pcmBuffer: AVAudioPCMBuffer) {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         lock.lock()
         defer { lock.unlock() }
         guard hasAudioTrack, startWallTime > 0,
@@ -210,57 +234,23 @@ final class MasterRecorder: ObservableObject {
             ticks = lastAudioPtsTicks + 1
         }
         lastAudioPtsTicks = ticks
-        let pts = CMTime(value: ticks, timescale: 60000)
-
-        guard let sb = Self.makeAudioSampleBuffer(from: pcmBuffer, pts: pts) else { return }
-        aIn.append(sb)
-    }
-
-    private static func makeAudioSampleBuffer(from buffer: AVAudioPCMBuffer, pts: CMTime) -> CMSampleBuffer? {
-        let frameCount = CMItemCount(buffer.frameLength)
-        guard frameCount > 0 else { return nil }
-        var fmtDesc: CMAudioFormatDescription?
-        let status1 = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: buffer.format.streamDescription,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &fmtDesc
-        )
-        guard status1 == noErr, let desc = fmtDesc else { return nil }
+        let newPts = CMTime(value: ticks, timescale: 60000)
 
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: CMTimeScale(buffer.format.sampleRate)),
-            presentationTimeStamp: pts,
+            duration: CMSampleBufferGetDuration(sampleBuffer),
+            presentationTimeStamp: newPts,
             decodeTimeStamp: .invalid
         )
-        var sb: CMSampleBuffer?
-        let status2 = CMSampleBufferCreate(
+        var retimed: CMSampleBuffer?
+        if CMSampleBufferCreateCopyWithNewTiming(
             allocator: kCFAllocatorDefault,
-            dataBuffer: nil,
-            dataReady: false,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: desc,
-            sampleCount: frameCount,
+            sampleBuffer: sampleBuffer,
             sampleTimingEntryCount: 1,
             sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0,
-            sampleSizeArray: nil,
-            sampleBufferOut: &sb
-        )
-        guard status2 == noErr, let sampleBuffer = sb else { return nil }
-        let status3 = CMSampleBufferSetDataBufferFromAudioBufferList(
-            sampleBuffer,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: 0,
-            bufferList: buffer.audioBufferList
-        )
-        return (status3 == noErr) ? sampleBuffer : nil
+            sampleBufferOut: &retimed
+        ) == noErr, let outBuf = retimed {
+            aIn.append(outBuf)
+        }
     }
 
     func stopRecording() {
@@ -270,34 +260,45 @@ final class MasterRecorder: ObservableObject {
             return
         }
         let aIn = audioInput
-        let eng = audioEngine
+        let sess = audioSession
+        let hadVideo = (lastVideoPtsTicks >= 0)
         writer = nil
         videoInput = nil
         audioInput = nil
         adaptor = nil
-        audioEngine = nil
+        audioSession = nil
         hasAudioTrack = false
         lock.unlock()
 
-        if let eng = eng {
-            eng.inputNode.removeTap(onBus: 0)
-            eng.stop()
+        if let sess = sess {
+            audioQueue.async { sess.stopRunning() }
         }
 
         DispatchQueue.main.async {
             self.isRecording = false
             self.timer?.invalidate()
             self.timer = nil
-            self.statusMessage = "FINALIZING CLIP..."
+            self.statusMessage = hadVideo ? "FINALIZING CLIP..." : "NO VIDEO FRAMES YET"
+        }
+
+        guard hadVideo else {
+            w.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            return
         }
 
         vIn.markAsFinished()
         aIn?.markAsFinished()
         w.finishWriting { [weak self] in
+            if w.status != .completed {
+                let errText = w.error?.localizedDescription ?? "Write failed"
+                DispatchQueue.main.async { self?.statusMessage = "REC ERR: \(errText)" }
+                return
+            }
             PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
                 guard auth == .authorized || auth == .limited else {
                     DispatchQueue.main.async {
-                        self?.statusMessage = "SAVED IN FILES: \(url.lastPathComponent)"
+                        self?.statusMessage = "SAVED IN FILES ✓"
                         self?.lastSavedSummary = "Files/Recordings/\(url.lastPathComponent)"
                     }
                     return
@@ -310,7 +311,7 @@ final class MasterRecorder: ObservableObject {
                             self?.statusMessage = "SAVED TO PHOTOS ✓"
                             self?.lastSavedSummary = "Photos • \(url.lastPathComponent)"
                         } else {
-                            self?.statusMessage = "SAVED IN FILES (\(err?.localizedDescription ?? "Photos err"))"
+                            self?.statusMessage = "SAVED IN FILES ✓"
                             self?.lastSavedSummary = "Files/Recordings/\(url.lastPathComponent)"
                         }
                     }

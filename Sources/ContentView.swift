@@ -315,6 +315,8 @@ struct ContentView: View {
     @State private var showFieldGuide: Bool = false
     @State private var activeFieldNote: FieldNote = SaticonFieldGuide.overview
     @State private var zoomScale: CGFloat = 1.0
+    @State private var isFullScreen: Bool = false
+    @State private var showFullScreenControls: Bool = true
     @State private var showAdvancedComb: Bool = false
     @State private var showChatSubpanel: Bool = false
     @State private var showLutPicker: Bool = false
@@ -328,20 +330,101 @@ struct ContentView: View {
             let isLandscape = geo.size.width > geo.size.height
 
             ZStack {
-                BotanicalAtmosphereView(isLive: studio.previewCoordinator.hasFrame)
-
-                if isLandscape {
-                    landscapeOpticalLayout(size: geo.size)
+                if isFullScreen {
+                    fullScreenMonitorLayout(size: geo.size)
                 } else {
-                    portraitOpticalLayout(size: geo.size)
+                    BotanicalAtmosphereView(isLive: studio.previewCoordinator.hasFrame)
+
+                    if isLandscape {
+                        landscapeOpticalLayout(size: geo.size)
+                    } else {
+                        portraitOpticalLayout(size: geo.size)
+                    }
                 }
             }
-            .statusBarHidden(isLandscape)
+            .statusBarHidden(isLandscape || isFullScreen)
         }
         .preferredColorScheme(.dark)
         .fileImporter(isPresented: $showLutPicker, allowedContentTypes: [.data, .plainText]) { res in
             if case .success(let url) = res {
                 studio.importCubeLUT(url: url)
+            }
+        }
+    }
+
+    // ========================================================================
+    // FULL-SCREEN CINEMA MODE (Pure Black OLED + Max-Size Uncluttered 4:3 Feed!)
+    // ========================================================================
+    private func fullScreenMonitorLayout(size: CGSize) -> some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            unclutteredViewfinder(isLandscape: size.width > size.height)
+                .aspectRatio(feedAspect, contentMode: .fit)
+                .frame(maxWidth: size.width, maxHeight: size.height)
+                .simultaneousGesture(
+                    TapGesture(count: 1).onEnded {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showFullScreenControls.toggle()
+                        }
+                    }
+                )
+
+            if showFullScreenControls {
+                VStack {
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                isFullScreen = false
+                            }
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("EXIT FULL")
+                                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                            }
+                            .foregroundColor(CyberTheme.celadon)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(CyberTheme.voidBg.opacity(0.75))
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.9))
+                        }
+
+                        if zoomScale > 1.05 {
+                            Button(action: {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) { zoomScale = 1.0 }
+                            }) {
+                                Text(String(format: "%.1f× ↺", zoomScale))
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(CyberTheme.copperGlow)
+                                    .padding(.horizontal, 8).padding(.vertical, 6)
+                                    .background(CyberTheme.voidBg.opacity(0.75))
+                                    .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                            }
+                        }
+
+                        Spacer()
+
+                        Button(action: { studio.toggleRecording() }) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(CyberTheme.tally)
+                                    .frame(width: 8, height: 8)
+                                Text(studio.recorder.isRecording ? formatTime(studio.recorder.elapsedSeconds) : "REC")
+                                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                                    .foregroundColor(studio.recorder.isRecording ? CyberTheme.tally : CyberTheme.ink)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(CyberTheme.voidBg.opacity(0.75))
+                            .overlay(Rectangle().stroke(CyberTheme.tally.opacity(0.75), lineWidth: 0.9))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+
+                    Spacer()
+                }
+                .transition(.opacity)
             }
         }
     }
@@ -606,24 +689,37 @@ struct ContentView: View {
 
                 Rectangle().fill(CyberTheme.copper.opacity(0.55)).frame(height: 0.8)
 
-                // Clean hairline utility footer: ? FIELD SPEC  |  [GPU]
-                HStack {
+                // Clean hairline utility footer: ? SPEC  |  [FULL]  |  [GPU]
+                HStack(spacing: 4) {
                     Button(action: {
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                             showFieldGuide = true
                             if openModule == nil { activeFieldNote = SaticonFieldGuide.overview }
                         }
                     }) {
-                        Text(compact ? "? SPEC" : "? FIELD SPEC")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        Text(compact ? "?" : "? SPEC")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                             .foregroundColor(CyberTheme.jade)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 2)
+
+                    Button(action: {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            isFullScreen = true
+                            showFullScreenControls = true
+                        }
+                    }) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(CyberTheme.copperGlow)
+                    }
+
+                    Spacer(minLength: 2)
 
                     Button(action: { studio.uniforms.bypass = (studio.uniforms.bypass == 0) ? 1 : 0 }) {
                         Text(studio.uniforms.bypass == 0 ? "[GPU]" : "[RAW]")
-                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(studio.uniforms.bypass == 0 ? CyberTheme.mint : CyberTheme.copper)
                     }
                 }
@@ -720,6 +816,18 @@ struct ContentView: View {
 
             Spacer()
 
+            Button(action: {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    isFullScreen = true
+                    showFullScreenControls = true
+                }
+            }) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(CyberTheme.copperGlow)
+                    .frame(width: 22, height: 22)
+            }
+
             Button(action: { studio.uniforms.bypass = (studio.uniforms.bypass == 0) ? 1 : 0 }) {
                 Text(studio.uniforms.bypass == 0 ? "[GPU]" : "[RAW]")
                     .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
@@ -805,13 +913,15 @@ struct ContentView: View {
                     isRecording: studio.recorder.isRecording,
                     accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper
                 )
-                .frame(width: 112, height: 112)
+                .frame(width: 96, height: 96)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("OPTICAL BUS // READY")
-                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                        .tracking(1.0)
+                        .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                        .tracking(0.8)
                         .foregroundColor(CyberTheme.copperGlow)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     telemetryRow("LINK", studio.hardware.usbEthernetConnected ? studio.hardware.usbLocalIP : "VRD STANDBY",
                                  color: studio.hardware.usbEthernetConnected ? CyberTheme.mint : CyberTheme.inkDim)
                     telemetryRow("A19", studio.aneModeSummary, color: CyberTheme.celadon)
@@ -960,7 +1070,7 @@ struct ContentView: View {
             if mod == .cast && showChatSubpanel {
                 chatSubpanelView
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
+                BotanicalScrollView {
                     VStack(alignment: .leading, spacing: 11) {
                         switch mod {
                         case .signal:  signalBladeBody

@@ -982,13 +982,19 @@ struct SegmentedPlasmaMeter: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 6)
                         .onChanged { g in
+                            // Only scrub when dragging horizontally so vertical menu scrolling never fights sliders!
+                            guard abs(g.translation.width) >= abs(g.translation.height) * 0.75 else { return }
                             let f = min(max(g.location.x / max(1, geo.size.width), 0), 1)
                             let next = range.lowerBound + Float(f) * (range.upperBound - range.lowerBound)
                             value = next
                         }
                 )
+                .onTapGesture(coordinateSpace: .local) { loc in
+                    let f = min(max(loc.x / max(1, geo.size.width), 0), 1)
+                    value = range.lowerBound + Float(f) * (range.upperBound - range.lowerBound)
+                }
             }
             .frame(height: 18)
         }
@@ -1042,6 +1048,122 @@ struct SpecQuestionBadge: View {
 }
 
 // ============================================================================
+// TASTEFUL NON-BLOCKY BOTANICAL SCROLL VIEW (Slender Scrubbable Optical Rail!)
+// Ultra-thin 1.5pt celadon hairline track + glowing copper-amber diamond-tipped
+// indicator thumb. Both follows native scrolling AND lets you drag smoothly
+// along the right edge to scrub through menu options effortlessly!
+// ============================================================================
+private struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct ScrollContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 1
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+struct BotanicalScrollView<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var viewportH: CGFloat = 1
+    @State private var contentH: CGFloat = 1
+    @State private var offsetY: CGFloat = 0
+    @State private var isScrubbing: Bool = false
+
+    private var scrollableDistance: CGFloat {
+        max(0, contentH - viewportH)
+    }
+
+    private var scrollFraction: CGFloat {
+        guard scrollableDistance > 2 else { return 0 }
+        return min(max(-offsetY / scrollableDistance, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { outerGeo in
+            ScrollViewReader { proxy in
+                HStack(spacing: 0) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        content()
+                            .id("botanical_scroll_body")
+                            .background(
+                                GeometryReader { innerGeo in
+                                    Color.clear
+                                        .preference(
+                                            key: ScrollOffsetKey.self,
+                                            value: innerGeo.frame(in: .named("botanicalScroll")).minY
+                                        )
+                                        .preference(
+                                            key: ScrollContentHeightKey.self,
+                                            value: innerGeo.size.height
+                                        )
+                                }
+                            )
+                    }
+                    .coordinateSpace(name: "botanicalScroll")
+                    .onPreferenceChange(ScrollOffsetKey.self) { val in
+                        if !isScrubbing { offsetY = val }
+                    }
+                    .onPreferenceChange(ScrollContentHeightKey.self) { val in
+                        contentH = max(1, val)
+                    }
+
+                    // Tasteful non-blocky optical scroll rail (only visible when content overflows!)
+                    if scrollableDistance > 8 {
+                        GeometryReader { trackGeo in
+                            let th = max(24, trackGeo.size.height - 16)
+                            let thumbFrac = min(max(viewportH / max(1, contentH), 0.14), 0.72)
+                            let thumbH = max(18, th * thumbFrac)
+                            let travel = max(0, th - thumbH)
+                            let thumbY = 8 + travel * scrollFraction
+
+                            ZStack(alignment: .top) {
+                                // Razor-thin 1.5pt celadon hairline track
+                                Rectangle()
+                                    .fill(CyberTheme.celadon.opacity(0.20))
+                                    .frame(width: 1.5, height: th)
+                                    .offset(y: 8)
+
+                                // Delicate glowing copper/mint hairline thumb with top & bottom micro-diamonds
+                                VStack(spacing: 0) {
+                                    DiamondShape()
+                                        .fill(isScrubbing ? CyberTheme.mint : CyberTheme.copperGlow)
+                                        .frame(width: 5, height: 5)
+                                    Rectangle()
+                                        .fill(isScrubbing ? CyberTheme.mint : CyberTheme.copper)
+                                        .frame(width: 2.2, height: max(8, thumbH - 10))
+                                    DiamondShape()
+                                        .fill(isScrubbing ? CyberTheme.mint : CyberTheme.copperGlow)
+                                        .frame(width: 5, height: 5)
+                                }
+                                .offset(y: thumbY)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { g in
+                                        isScrubbing = true
+                                        let frac = min(max((g.location.y - 8) / max(1, th), 0), 1)
+                                        offsetY = -frac * scrollableDistance
+                                        proxy.scrollTo("botanical_scroll_body", anchor: UnitPoint(x: 0.5, y: frac))
+                                    }
+                                    .onEnded { _ in
+                                        isScrubbing = false
+                                    }
+                            )
+                        }
+                        .frame(width: 18)
+                    }
+                }
+            }
+            .onAppear { viewportH = max(1, outerGeo.size.height) }
+            .onChange(of: outerGeo.size.height) { _, newH in viewportH = max(1, newH) }
+        }
+    }
+}
+
+// ============================================================================
 // OPPOSITE-SIDE EDITORIAL SPECIFICATION PLATE + VECTOR SIGNAL-FLOW DIAGRAM
 // ============================================================================
 struct EditorialSpecPlate: View {
@@ -1050,7 +1172,7 @@ struct EditorialSpecPlate: View {
 
     var body: some View {
         ChamferedGlassBlade(code: note.code, title: note.title, accent: CyberTheme.jade, onClose: onDismiss) {
-            ScrollView(.vertical, showsIndicators: false) {
+            BotanicalScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     // Mini 3-Node Vector Signal-Flow Schematic (2002 Japanese hardware manual charm!)
                     HStack(spacing: 0) {
