@@ -196,9 +196,11 @@ final class InUniverseBrowserModel: ObservableObject {
         captureOnce()
     }
 
+    weak var overrideCaptureWebView: WKWebView? = nil
+
     private func captureOnce() {
         guard !isSnapshotting, let eng = targetEngine else { return }
-        let wv = activeTab.webView
+        let wv = overrideCaptureWebView ?? activeTab.webView
         guard wv.bounds.width > 16, wv.bounds.height > 16 else { return }
         isSnapshotting = true
 

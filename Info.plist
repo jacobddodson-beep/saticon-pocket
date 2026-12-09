@@ -17,9 +17,13 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6.1</string>
+    <string>1.7.0</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>11</string>
+    <key>UIAppFonts</key>
+    <array>
+        <string>DuruSans-Regular.ttf</string>
+    </array>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -45,7 +49,9 @@
     <key>NSLocalNetworkUsageDescription</key>
     <string>Receives live 22 Mbps Saticon video (UDP:5000) and controls the Sony VRD-MC3 (10.77.0.1:12346) over USB-C Ethernet.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Captures optional commentary audio while streaming live to YouTube.</string>
+    <string>Captures live microphone audio for broadcast DSP, YouTube streaming, and live speech captions.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Transcribes your live speech on-device for yellow Duru Sans captions and spontaneous AI visual cues.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Saves recorded 1440x1080p59.94 HEVC / Apple ProRes master clips directly to your Photos Library.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

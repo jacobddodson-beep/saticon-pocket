@@ -41,6 +41,7 @@ enum SpineMode: Int {
 /// Content & browsing destinations along the diamond spine when in LIVE OS mode.
 enum LiveDeskTab: String, CaseIterable, Identifiable {
     case tube = "TUBE"
+    case dir  = "DIR"
     case web1 = "WEB1"
     case web2 = "WEB2"
     case chat = "CHAT"
@@ -51,10 +52,11 @@ enum LiveDeskTab: String, CaseIterable, Identifiable {
     var indexCode: String {
         switch self {
         case .tube: return "01"
-        case .web1: return "02"
-        case .web2: return "03"
-        case .chat: return "04"
-        case .log:  return "05"
+        case .dir:  return "02"
+        case .web1: return "03"
+        case .web2: return "04"
+        case .chat: return "05"
+        case .log:  return "06"
         case .cam:  return "◇"
         }
     }
@@ -215,6 +217,19 @@ enum SaticonFieldGuide {
         ],
         nodes: ["NET WEB", "METAL OS", "ON-AIR"],
         symbols: ["◎", "⊞", "◉"]
+    )
+
+    static let catDirector = FieldNote(
+        code: "SPEC // DIR.02",
+        title: "AI BROADCAST DIRECTOR",
+        summary: "Transcribes your denoised 48 kHz speech on-device into Yellow or B&W Duru Sans captions AND spontaneously conjures glowing PubChem molecules & Wikimedia archival dossiers right on the beat of your voice!",
+        bullets: [
+            "LOCAL A19 works free with zero API key",
+            "Optional free Gemini AI Studio upgrade",
+            "Beat-synced cuts + Yellow/B&W Duru Sans"
+        ],
+        nodes: ["VOICE", "AI DIR", "ON BEAT"],
+        symbols: ["◉", "◈", "✦"]
     )
 
     static let catAudio = FieldNote(
@@ -605,14 +620,20 @@ enum OpticalGrainCache {
 struct BotanicalAtmosphereView: View {
     let isLive: Bool
 
+    /// Aperiodic asymmetric wind-gust physics: rests calmly ~40% of the time, then catches a lazy directional
+    /// breeze with irrational multi-harmonic follow-through (NEVER a robotic pendulum metronome!).
+    private static func organicGust(t: Double, delay: Double) -> Double {
+        let u = t - delay
+        let swell = 0.5 + 0.5 * sin(u * 0.173 + 0.72 * sin(u * 0.089 + 0.4))
+        let env = pow(max(0.0, swell - 0.30) / 0.70, 2.3)
+        let micro = 0.22 * sin(u * 0.41 + 1.1) + 0.13 * sin(u * 0.67 + 2.5) + 0.07 * sin(u * 1.13 + 0.3)
+        return env * (0.88 + 0.32 * sin(u * 0.53)) + micro * (0.12 + 0.55 * env)
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let drift = CGFloat(sin(t * 0.24) * 16.0)
-            let breezeA = sin(t * 0.58) * 5.2 + sin(t * 1.18) * 1.8
-            let breezeB = sin(t * 0.50 + 1.9) * 4.8 + sin(t * 1.08 + 0.7) * 1.6
-            let ginkgoTiltA = sin(t * 0.65 + 0.8) * 4.5
-            let ginkgoTiltB = sin(t * 0.54 + 2.4) * 4.0
+            let drift = CGFloat(sin(t * 0.16) * 14.0 + sin(t * 0.07) * 6.0)
             let grainStep = Int(t * 9.0) & 7
             let gx = CGFloat((grainStep * 37) % 128)
             let gy = CGFloat((grainStep * 53) % 128)
@@ -704,16 +725,28 @@ struct BotanicalAtmosphereView: View {
                     }
                     ctx.stroke(weave, with: .color(CyberTheme.celadon.opacity(0.07)), lineWidth: 0.75)
 
-                    // 5. Gently Swaying Japanese Fern Fronds & Veined Ginkgo Leaves!
+                    // 5. Organic Komorebi Cantilevered Foliage (Anchored roots + traveling wind-gust flex + soft depth shadow!)
                     if w > h {
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), angleDeg: -58 + breezeA * 0.65, length: h * 0.70, leaflets: 9, curve: -0.26 + breezeA * 0.012)
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), angleDeg: 132 + breezeB * 0.65, length: h * 0.68, leaflets: 9, curve: 0.24 + breezeB * 0.012)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.89, y: h * 0.86 + CGFloat(sin(t * 0.65)) * 2.2), scale: 48, angleDeg: -128 + ginkgoTiltA)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.08, y: h * 0.13 + CGFloat(cos(t * 0.58)) * 2.0), scale: 38, angleDeg: 42 + ginkgoTiltB)
+                        // Soft depth-of-field shadow layer behind frosted glass
+                        ctx.drawLayer { shadowCtx in
+                            shadowCtx.addFilter(.blur(radius: 5.5))
+                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: -14, y: h * 0.90), baseAngleDeg: -58, length: h * 0.72, leaflets: 9, restCurve: -0.25, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
+                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: w + 16, y: h * 0.12), baseAngleDeg: 132, length: h * 0.70, leaflets: 9, restCurve: 0.23, t: t, windDelay: 1.6, windDir: -1.0, isShadow: true)
+                        }
+                        // Delicate translucent backlit fern silhouettes & anchored edge Ginkgo sprigs
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), baseAngleDeg: -58, length: h * 0.70, leaflets: 9, restCurve: -0.26, t: t, windDelay: 0.0, windDir: 1.0, isShadow: false)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), baseAngleDeg: 132, length: h * 0.68, leaflets: 9, restCurve: 0.24, t: t, windDelay: 1.6, windDir: -1.0, isShadow: false)
+                        Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.95, y: h + 10), stemLen: 56, baseAngleDeg: -118, scale: 46, t: t, windDelay: 1.9, windDir: -1.0)
+                        Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.05, y: -8), stemLen: 48, baseAngleDeg: 58, scale: 36, t: t, windDelay: 0.4, windDir: 1.0)
                     } else {
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), angleDeg: -56 + breezeA * 0.65, length: w * 0.78, leaflets: 9, curve: -0.22 + breezeA * 0.012)
-                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), angleDeg: 144 + breezeB * 0.65, length: w * 0.68, leaflets: 8, curve: 0.20 + breezeB * 0.012)
-                        Self.drawGinkgoLeaf(in: &ctx, center: CGPoint(x: w * 0.86, y: h * 0.93 + CGFloat(sin(t * 0.65)) * 2.2), scale: 46, angleDeg: -122 + ginkgoTiltA)
+                        ctx.drawLayer { shadowCtx in
+                            shadowCtx.addFilter(.blur(radius: 5.0))
+                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: -16, y: h * 0.95), baseAngleDeg: -56, length: w * 0.80, leaflets: 9, restCurve: -0.22, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
+                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: w + 14, y: h * 0.59), baseAngleDeg: 144, length: w * 0.70, leaflets: 8, restCurve: 0.20, t: t, windDelay: 1.5, windDir: -1.0, isShadow: true)
+                        }
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), baseAngleDeg: -56, length: w * 0.78, leaflets: 9, restCurve: -0.22, t: t, windDelay: 0.0, windDir: 1.0, isShadow: false)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), baseAngleDeg: 144, length: w * 0.68, leaflets: 8, restCurve: 0.20, t: t, windDelay: 1.5, windDir: -1.0, isShadow: false)
+                        Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.92, y: h + 8), stemLen: 52, baseAngleDeg: -116, scale: 44, t: t, windDelay: 1.8, windDir: -1.0)
                     }
 
                     // 6. 18 Luminous Soft-Glow Rising Dust / Pollen Motes (Retina-visible in outer margins!)
@@ -782,41 +815,59 @@ struct BotanicalAtmosphereView: View {
         .allowsHitTesting(false)
     }
 
+    /// Euler-Bernoulli Cantilever Fern Frond: root stays 100% anchored (0° rigid rotation),
+    /// while wind bends progressively toward the flexible tip (`f^2.15`) with traveling wave lag & individual leaflet flutter!
     private static func drawFernFrond(
         in ctx: inout GraphicsContext,
         origin: CGPoint,
-        angleDeg: Double,
+        baseAngleDeg: Double,
         length: CGFloat,
         leaflets: Int,
-        curve: Double
+        restCurve: Double,
+        t: Double,
+        windDelay: Double,
+        windDir: Double,
+        isShadow: Bool
     ) {
-        let rad0 = angleDeg * .pi / 180.0
-        let steps = 24
-        var stemPts: [CGPoint] = []
+        let rad0 = baseAngleDeg * .pi / 180.0
+        let steps = 28
+        let ds = length / CGFloat(steps)
+        var stemPts: [CGPoint] = [origin]
+        var stemAngs: [Double] = [rad0]
         var stemPath = Path()
-        for i in 0...steps {
+        stemPath.move(to: origin)
+
+        var cur = origin
+        for i in 1...steps {
             let f = Double(i) / Double(steps)
-            let ang = rad0 + curve * f
-            let pt = CGPoint(
-                x: origin.x + CGFloat(cos(ang)) * length * CGFloat(f),
-                y: origin.y + CGFloat(sin(ang)) * length * CGFloat(f)
-            )
-            stemPts.append(pt)
-            if i == 0 { stemPath.move(to: pt) } else { stemPath.addLine(to: pt) }
+            // Traveling wind wave propagates from root (f=0) to tip (f=1) over 0.65s!
+            let gust = organicGust(t: t - f * 0.65, delay: windDelay)
+            let elasticFlex = windDir * gust * 0.24 * pow(f, 2.15)
+            let ang = rad0 + restCurve * pow(f, 1.35) + elasticFlex
+            cur = CGPoint(x: cur.x + CGFloat(cos(ang)) * ds, y: cur.y + CGFloat(sin(ang)) * ds)
+            stemPts.append(cur)
+            stemAngs.append(ang)
+            stemPath.addLine(to: cur)
         }
-        ctx.stroke(stemPath, with: .color(CyberTheme.celadon.opacity(0.16)), lineWidth: 0.9)
+
+        let fillCol = isShadow ? Color(red: 0.01, green: 0.05, blue: 0.045).opacity(0.32) : CyberTheme.celadon.opacity(0.095)
+        let strokeCol = isShadow ? Color.clear : CyberTheme.celadon.opacity(0.13)
+        ctx.stroke(stemPath, with: .color(isShadow ? fillCol : CyberTheme.celadon.opacity(0.16)), lineWidth: isShadow ? 2.2 : 0.9)
 
         for k in 1...leaflets {
             let f = 0.14 + 0.80 * (Double(k) / (Double(leaflets) + 0.5))
             let idx = min(steps - 1, Int(f * Double(steps)))
             let p0 = stemPts[idx]
-            let tang = rad0 + curve * f
+            let tang = stemAngs[idx]
+            let localGust = organicGust(t: t - f * 0.72, delay: windDelay)
             let env = pow(sin(f * .pi), 0.75)
             let llen = length * 0.24 * CGFloat(0.45 + 0.85 * env)
             let lw = max(2.8, llen * 0.24)
 
             for side in [-1.0, 1.0] {
-                let lang = tang + side * (0.68 - 0.16 * f)
+                // Delicate secondary micro-flutter per leaflet during gusts
+                let flutter = (0.045 * sin(t * 1.65 - f * 4.5 + side * 0.7) + 0.06 * windDir) * localGust * f
+                let lang = tang + side * (0.68 - 0.16 * f) + flutter
                 let ex = p0.x + CGFloat(cos(lang)) * llen
                 let ey = p0.y + CGFloat(sin(lang)) * llen
                 let mx = (p0.x + ex) * 0.5
@@ -830,30 +881,53 @@ struct BotanicalAtmosphereView: View {
                 leaf.addQuadCurve(to: p0, control: CGPoint(x: mx - nx * 0.7, y: my - ny * 0.7))
                 leaf.closeSubpath()
 
-                ctx.fill(leaf, with: .color(CyberTheme.celadon.opacity(0.095)))
-                ctx.stroke(leaf, with: .color(CyberTheme.celadon.opacity(0.13)), lineWidth: 0.6)
-
-                var vein = Path()
-                vein.move(to: p0); vein.addLine(to: CGPoint(x: ex, y: ey))
-                ctx.stroke(vein, with: .color(CyberTheme.pearl.opacity(0.10)), lineWidth: 0.5)
+                ctx.fill(leaf, with: .color(fillCol))
+                if !isShadow {
+                    ctx.stroke(leaf, with: .color(strokeCol), lineWidth: 0.6)
+                    var vein = Path()
+                    vein.move(to: p0); vein.addLine(to: CGPoint(x: ex, y: ey))
+                    ctx.stroke(vein, with: .color(CyberTheme.pearl.opacity(0.10)), lineWidth: 0.5)
+                }
             }
         }
     }
 
-    private static func drawGinkgoLeaf(
+    /// Ginkgo leaf naturally anchored to the screen edge by a flexible curved petiole stem (zero detached bobbing!).
+    private static func drawAnchoredGinkgo(
         in ctx: inout GraphicsContext,
-        center: CGPoint,
+        anchor: CGPoint,
+        stemLen: CGFloat,
+        baseAngleDeg: Double,
         scale: CGFloat,
-        angleDeg: Double
+        t: Double,
+        windDelay: Double,
+        windDir: Double
     ) {
-        let rad = angleDeg * .pi / 180.0
+        let rad0 = baseAngleDeg * .pi / 180.0
+        let gust = organicGust(t: t, delay: windDelay)
+        let tipFlex = windDir * gust * 0.16
+        let mid = CGPoint(
+            x: anchor.x + CGFloat(cos(rad0 + tipFlex * 0.35)) * stemLen * 0.55,
+            y: anchor.y + CGFloat(sin(rad0 + tipFlex * 0.35)) * stemLen * 0.55
+        )
+        let center = CGPoint(
+            x: anchor.x + CGFloat(cos(rad0 + tipFlex)) * stemLen,
+            y: anchor.y + CGFloat(sin(rad0 + tipFlex)) * stemLen
+        )
+        // Curved petiole twig from edge anchor -> leaf base
+        var petiole = Path()
+        petiole.move(to: anchor)
+        petiole.addQuadCurve(to: center, control: mid)
+        ctx.stroke(petiole, with: .color(CyberTheme.celadon.opacity(0.16)), lineWidth: 0.9)
+
+        let leafRad = rad0 + tipFlex * 1.45
         let steps = 18
         var pts: [CGPoint] = [center]
         var fan = Path()
         fan.move(to: center)
         for i in 0...steps {
             let f = Double(i) / Double(steps)
-            let a = rad + (f - 0.5) * 1.45
+            let a = leafRad + (f - 0.5) * 1.45
             let notch = 1.0 - 0.18 * exp(-pow((f - 0.5) / 0.08, 2.0))
             let r = scale * CGFloat(notch * (0.94 + 0.06 * sin(f * .pi * 6.0)))
             let pt = CGPoint(x: center.x + CGFloat(cos(a)) * r, y: center.y + CGFloat(sin(a)) * r)
@@ -868,10 +942,7 @@ struct BotanicalAtmosphereView: View {
         for i in stride(from: 2, to: pts.count - 1, by: 3) {
             veins.move(to: center); veins.addLine(to: pts[i])
         }
-        veins.move(to: center)
-        veins.addLine(to: CGPoint(x: center.x - CGFloat(cos(rad)) * scale * 0.45,
-                                  y: center.y - CGFloat(sin(rad)) * scale * 0.45))
-        ctx.stroke(veins, with: .color(CyberTheme.pearl.opacity(0.12)), lineWidth: 0.6)
+        ctx.stroke(veins, with: .color(CyberTheme.pearl.opacity(0.11)), lineWidth: 0.55)
     }
 }
 
@@ -884,18 +955,37 @@ struct SaticonAstrolabeView: View {
     let isRecording: Bool
     let accent: Color
     var audioLevel: CGFloat = 0.0
+    var vortexIntensity: CGFloat = 0.0 // 0 = calm idle, 1 = Black-Hole tab-collapse singularity burst!
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = t * (isLive || isRecording ? 0.42 : 0.16)
-            let ringRot = -t * 0.055 // Glacial counter-rotation (~3.1 deg/sec!)
+            let v = min(max(Double(vortexIntensity), 0.0), 1.0)
+            let phase = t * (isLive || isRecording ? 0.42 : 0.16) + v * 3.4
+            let ringRot = -t * 0.055 - v * 2.8 // Accelerates smoothly into singularity vortex during tab switches!
             let voiceBoost = min(max(audioLevel, 0.0), 1.0)
-            let plumePulse = (0.85 + 0.15 * sin(t * 1.1)) + Double(voiceBoost) * 0.52
+            let plumePulse = (0.85 + 0.15 * sin(t * 1.1)) + Double(voiceBoost) * 0.52 + v * 0.65
 
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                let r = min(size.width, size.height) * (0.38 + 0.025 * voiceBoost)
+                let r = min(size.width, size.height) * (0.38 + 0.025 * voiceBoost - 0.04 * CGFloat(v))
+
+                // Black-Hole Event-Horizon Gravitational Shockwave Ring during tab collapse/re-expansion!
+                if v > 0.02 {
+                    let horizonR = r * (1.22 + 0.45 * CGFloat(v))
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(x: c.x - horizonR, y: c.y - horizonR, width: horizonR * 2, height: horizonR * 2)),
+                        with: .color(CyberTheme.mint.opacity(0.68 * v)),
+                        lineWidth: 1.6
+                    )
+                    ctx.fill(
+                        Path(ellipseIn: CGRect(x: c.x - r * 0.9, y: c.y - r * 0.9, width: r * 1.8, height: r * 1.8)),
+                        with: .radialGradient(
+                            Gradient(colors: [CyberTheme.voidBg.opacity(0.85 * v), CyberTheme.mint.opacity(0.28 * v), .clear]),
+                            center: c, startRadius: 2, endRadius: r * 0.95
+                        )
+                    )
+                }
 
                 // Counter-rotating 360° graduated degree ring (36 ticks!)
                 let rOut = r * 1.18

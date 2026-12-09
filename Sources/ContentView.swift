@@ -15,6 +15,7 @@ final class SaticonStudioModel: ObservableObject {
     var youtube  = YouTubeLiveManager()
     var browser  = InUniverseBrowserModel()
     var audio    = BroadcastAudioEngine()
+    var director = BroadcastDirectorEngine()
     private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
@@ -119,10 +120,16 @@ final class SaticonStudioModel: ObservableObject {
         youtube.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         browser.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         audio.objectWillChange.sink    { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        director.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        director.metalEngine = engine
+        director.currentVoiceEnergy = { [weak self] in self?.audio.reactiveLevel ?? 0 }
         audio.onProcessedSampleBuffer = { [weak self] sb in
             guard let self = self else { return }
             self.recorder.appendAudio(sampleBuffer: sb)
             self.youtube.appendAudio(sampleBuffer: sb)
+            if self.director.isListening {
+                self.director.appendAudioSampleBuffer(sb)
+            }
         }
         receiver.onVRDAudioPCM = { [weak self] samples, count, sr, _ in
             self?.audio.ingestVRDAudio(samples: samples, count: count, sampleRate: sr)
@@ -304,6 +311,16 @@ final class SaticonStudioModel: ObservableObject {
         }
     }
 
+    func toggleDirectorListening() {
+        if director.isListening {
+            director.stopListening()
+            audio.releaseConsumer("director")
+        } else {
+            audio.acquireConsumer("director")
+            director.startListening()
+        }
+    }
+
     func toggleDemo() {
         let next = !receiver.demoMode
         receiver.setDemoMode(next)
@@ -401,6 +418,15 @@ struct ContentView: View {
     @State private var showAdvancedComb: Bool = false
     @State private var showChatSubpanel: Bool = false
     @State private var showLutPicker: Bool = false
+    @State private var showGeminiKeyField: Bool = false
+
+    // Black-Hole Astrolabe Portal Tab Transition Physics!
+    @State private var portalScaleX: CGFloat = 1.0
+    @State private var portalScaleY: CGFloat = 1.0
+    @State private var portalTwist: Double = 0.0
+    @State private var portalOpacity: Double = 1.0
+    @State private var vortexBoost: CGFloat = 0.0
+    @State private var portalToken: Int = 0
 
     private var feedAspect: CGFloat {
         (studio.pillarbox16x9 || (studio.broadcastMode.isOnAir && studio.previewProgramOutput))
@@ -408,10 +434,10 @@ struct ContentView: View {
             : (4.0 / 3.0)
     }
 
-    /// True whenever a wide content/browsing blade (WEB1, WEB2, CHAT, LOG, or RIG->NET) is currently open.
+    /// True whenever a wide content/browsing blade (DIR, WEB1, WEB2, CHAT, LOG, or RIG->NET) is currently open.
     private var isContentBladeOpen: Bool {
         if spineMode == .live {
-            return liveTab == .web1 || liveTab == .web2 || liveTab == .chat || liveTab == .log
+            return liveTab == .dir || liveTab == .web1 || liveTab == .web2 || liveTab == .chat || liveTab == .log
         }
         return openModule == .net
     }
@@ -585,75 +611,153 @@ struct ContentView: View {
         }
     }
 
+    /// Collapses the outgoing tab window into the spinning right-hand Astrolabe wheel like a stretching
+    /// gravitational black hole, swaps tab content at the singularity, and re-expands smoothly back out!
+    private func performBlackHoleTabSwitch(_ applyChange: @escaping () -> Void) {
+        portalToken += 1
+        let myToken = portalToken
+        let hadOpen = hasAnyBladeOpen
+
+        if hadOpen {
+            // Phase 1: Stretch & spaghettify into the spinning Astrolabe singularity!
+            withAnimation(.easeIn(duration: 0.19)) {
+                portalScaleX = 1.26
+                portalScaleY = 0.03
+                portalTwist = -16.0
+                portalOpacity = 0.0
+                vortexBoost = 1.0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+                guard self.portalToken == myToken else { return }
+                applyChange()
+                let nowOpen = self.hasAnyBladeOpen
+                if nowOpen {
+                    // Phase 2: Pre-position inside singularity & erupt outward!
+                    self.portalScaleX = 0.05
+                    self.portalScaleY = 0.03
+                    self.portalTwist = 14.0
+                    self.portalOpacity = 0.0
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                        self.portalScaleX = 1.0
+                        self.portalScaleY = 1.0
+                        self.portalTwist = 0.0
+                        self.portalOpacity = 1.0
+                        self.vortexBoost = 0.0
+                    }
+                } else {
+                    self.portalScaleX = 1.0
+                    self.portalScaleY = 1.0
+                    self.portalTwist = 0.0
+                    self.portalOpacity = 1.0
+                    withAnimation(.easeOut(duration: 0.30)) {
+                        self.vortexBoost = 0.0
+                    }
+                }
+            }
+        } else {
+            // Expanding fresh out of the spinning Astrolabe wheel!
+            portalScaleX = 0.05
+            portalScaleY = 0.03
+            portalTwist = 14.0
+            portalOpacity = 0.0
+            vortexBoost = 1.0
+            applyChange()
+            DispatchQueue.main.async {
+                guard self.portalToken == myToken else { return }
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    self.portalScaleX = 1.0
+                    self.portalScaleY = 1.0
+                    self.portalTwist = 0.0
+                    self.portalOpacity = 1.0
+                    self.vortexBoost = 0.0
+                }
+            }
+        }
+    }
+
     private func selectModule(_ mod: RigModule) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            if openModule == mod {
-                openModule = nil
+        performBlackHoleTabSwitch {
+            if self.openModule == mod {
+                self.openModule = nil
             } else {
-                openModule = mod
-                activeFieldNote = mod.defaultNote
-                showChatSubpanel = false
+                self.openModule = mod
+                self.activeFieldNote = mod.defaultNote
+                self.showChatSubpanel = false
             }
         }
     }
 
     private func selectLiveTab(_ tab: LiveDeskTab) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        performBlackHoleTabSwitch {
             switch tab {
             case .tube:
-                liveTab = .tube
-                camSubOpen = false
-                openModule = nil
-            case .web1:
-                if liveTab == .web1 {
-                    liveTab = .tube
+                self.liveTab = .tube
+                self.camSubOpen = false
+                self.openModule = nil
+                self.studio.browser.overrideCaptureWebView = nil
+            case .dir:
+                if self.liveTab == .dir {
+                    self.liveTab = .tube
+                    self.studio.browser.overrideCaptureWebView = nil
                 } else {
-                    liveTab = .web1
-                    studio.browser.activeTabIndex = 0
-                    activeFieldNote = SaticonFieldGuide.catNet
-                    camSubOpen = false
-                    openModule = nil
+                    self.liveTab = .dir
+                    self.activeFieldNote = SaticonFieldGuide.catDirector
+                    self.camSubOpen = false
+                    self.openModule = nil
+                    self.studio.browser.overrideCaptureWebView = self.studio.director.stageWebView
+                }
+            case .web1:
+                if self.liveTab == .web1 {
+                    self.liveTab = .tube
+                } else {
+                    self.liveTab = .web1
+                    self.studio.browser.activeTabIndex = 0
+                    self.studio.browser.overrideCaptureWebView = nil
+                    self.activeFieldNote = SaticonFieldGuide.catNet
+                    self.camSubOpen = false
+                    self.openModule = nil
                 }
             case .web2:
-                if liveTab == .web2 {
-                    liveTab = .tube
+                if self.liveTab == .web2 {
+                    self.liveTab = .tube
                 } else {
-                    liveTab = .web2
-                    studio.browser.activeTabIndex = 1
-                    activeFieldNote = SaticonFieldGuide.catNet
-                    camSubOpen = false
-                    openModule = nil
+                    self.liveTab = .web2
+                    self.studio.browser.activeTabIndex = 1
+                    self.studio.browser.overrideCaptureWebView = nil
+                    self.activeFieldNote = SaticonFieldGuide.catNet
+                    self.camSubOpen = false
+                    self.openModule = nil
                 }
             case .chat:
-                if liveTab == .chat {
-                    liveTab = .tube
+                if self.liveTab == .chat {
+                    self.liveTab = .tube
                 } else {
-                    liveTab = .chat
-                    activeFieldNote = SaticonFieldGuide.catCast
-                    camSubOpen = false
-                    openModule = nil
+                    self.liveTab = .chat
+                    self.activeFieldNote = SaticonFieldGuide.catCast
+                    self.camSubOpen = false
+                    self.openModule = nil
                 }
             case .log:
-                if liveTab == .log {
-                    liveTab = .tube
+                if self.liveTab == .log {
+                    self.liveTab = .tube
                 } else {
-                    liveTab = .log
-                    activeFieldNote = SaticonFieldGuide.catNet
-                    camSubOpen = false
-                    openModule = nil
+                    self.liveTab = .log
+                    self.activeFieldNote = SaticonFieldGuide.catNet
+                    self.camSubOpen = false
+                    self.openModule = nil
                 }
             case .cam:
-                if camSubOpen {
-                    camSubOpen = false
-                    openModule = nil
-                    liveTab = .tube
+                if self.camSubOpen {
+                    self.camSubOpen = false
+                    self.openModule = nil
+                    self.liveTab = .tube
                 } else {
-                    liveTab = .cam
-                    camSubOpen = true
-                    if openModule == nil || openModule == .net {
-                        openModule = .signal
+                    self.liveTab = .cam
+                    self.camSubOpen = true
+                    if self.openModule == nil || self.openModule == .net {
+                        self.openModule = .signal
                     }
-                    activeFieldNote = openModule?.defaultNote ?? SaticonFieldGuide.catSignal
+                    self.activeFieldNote = self.openModule?.defaultNote ?? SaticonFieldGuide.catSignal
                 }
             }
         }
@@ -674,10 +778,11 @@ struct ContentView: View {
     }
 
     private func closeActiveBlade() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            openModule = nil
-            camSubOpen = false
-            liveTab = .tube
+        performBlackHoleTabSwitch {
+            self.openModule = nil
+            self.camSubOpen = false
+            self.liveTab = .tube
+            self.studio.browser.overrideCaptureWebView = nil
         }
     }
 
@@ -693,96 +798,78 @@ struct ContentView: View {
     }
 
     // ========================================================================
-    // LANDSCAPE LAYOUT — 2-Mode Living Diamond Spine + Saticon-Hero Balance!
-    // When WEB/CHAT/LOG is open, the resting right Astrolabe hides automatically
-    // to reclaim ~110pt so the 1983 Saticon stays HUGE beside the terminal!
+    // PEAK LANDSCAPE LAYOUT — Locked Peak 4:3 Saticon Size + Spinning Astrolabe
+    // Black-Hole Portal! Left diamonds act as audience streaming tabs; switching
+    // tabs collapses the right portal blade into the spinning Astrolabe wheel
+    // and re-expands the new tab right back out of it while the feed NEVER shrinks!
     // ========================================================================
     private func landscapeOpticalLayout(size: CGSize) -> some View {
         let hasBlade = hasAnyBladeOpen
-        let contentOpen = isContentBladeOpen
-        let showRightWing = showFieldGuide || !contentOpen
-
-        let bladeW: CGFloat = {
-            if contentOpen {
-                if showFieldGuide { return min(320, size.width * 0.35) }
-                return min(max(size.width * landscapeBladeRatio, 240), size.width * 0.58)
+        let rightPortalW: CGFloat = {
+            if hasBlade || showFieldGuide {
+                return min(max(size.width * 0.34, 248), 326)
             }
-            return showFieldGuide ? min(226, size.width * 0.24) : min(248, size.width * 0.28)
+            return min(max(size.width * 0.24, 170), 220)
         }()
-        let rightW: CGFloat = showFieldGuide ? min(210, size.width * 0.23) : (hasBlade ? 98 : 150)
 
         return HStack(spacing: 0) {
-            // LEFT WING: Slim 58pt Living Diamond Spine + Optional ◇ CAM Sub-Strip + Frosted Blade
-            HStack(spacing: 3) {
+            // LEFT WING: Peak Floating Vertical Diamond Spine (+ Private ◇ CAM Sub-Strip)
+            HStack(spacing: 4) {
                 landscapeVerticalSpine
-                    .frame(width: 58)
-                    .padding(.vertical, 10)
-                    .padding(.leading, 8)
+                    .frame(width: 64)
+                    .padding(.vertical, 12)
+                    .padding(.leading, 10)
 
                 if spineMode == .live && camSubOpen {
                     landscapeCamSubSpine
                         .frame(width: 42)
-                        .padding(.vertical, 12)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                }
-
-                if hasBlade {
-                    activeBladeView
-                        .frame(width: bladeW)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 14)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
 
-            // Draggable Copper Split Handle when browsing in Landscape (double-tap to reset balance!)
-            if contentOpen && !showFieldGuide {
-                CopperSplitHandle(isVertical: true, isDragging: isDraggingSplit)
-                    .gesture(
-                        DragGesture(minimumDistance: 2)
-                            .onChanged { g in
-                                isDraggingSplit = true
-                                let deltaRatio = g.translation.width / max(1, size.width)
-                                landscapeBladeRatio = min(max(landscapeBladeRatio + deltaRatio * 0.55, 0.27), 0.58)
-                            }
-                            .onEnded { _ in isDraggingSplit = false }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            landscapeBladeRatio = 0.34
-                        }
-                    }
-            }
-
-            // CENTER: Almost-Edge-to-Edge 4:3 SATICON HERO FEED (nice 10pt green conservatory edge showing!)
-            Spacer(minLength: 4)
+            // CENTER: LOCKED PEAK 4:3 SATICON FEED (exact iconic size & generous viridian margin!)
+            Spacer(minLength: 6)
             unclutteredViewfinder(isLandscape: true)
                 .aspectRatio(feedAspect, contentMode: .fit)
-                .frame(maxHeight: size.height - 20)
+                .frame(maxHeight: size.height * 0.80)
                 .matchedGeometryEffect(id: "saticon_viewfinder", in: opticalSpace)
-                .padding(.vertical, 10)
-                .padding(.trailing, showRightWing ? 0 : 12)
-            Spacer(minLength: showRightWing ? 4 : 0)
+                .padding(.vertical, 14)
+            Spacer(minLength: 6)
 
-            // RIGHT WING: Opposite-Side Spec Plate OR Resting Kinetic Astrolabe (auto-hidden when browsing!)
-            if showRightWing {
-                Group {
-                    if showFieldGuide {
-                        EditorialSpecPlate(note: activeFieldNote) {
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                showFieldGuide = false
-                            }
-                        }
-                        .padding(.vertical, 11)
-                        .padding(.trailing, 10)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    } else {
-                        landscapeRightAstrolabeWing(compact: hasBlade)
-                            .padding(.vertical, 12)
-                            .padding(.trailing, 12)
-                    }
+            // RIGHT WING: SPINNING ASTROLABE BLACK-HOLE PORTAL (Active Tab Blade collapses into & expands out of this wheel!)
+            ZStack {
+                // Resting Iconic Spinning Astrolabe & Telemetry (always anchored underneath as the portal singularity!)
+                landscapeRightAstrolabeWing(compact: false)
+                    .opacity((hasBlade || showFieldGuide) ? (0.14 + 0.86 * Double(vortexBoost)) : 1.0)
+                    .scaleEffect(1.0 + vortexBoost * 0.08)
+                    .padding(.vertical, 12)
+                    .padding(.trailing, 12)
+
+                // Active Audience Tab Blade (DIR / WEB1 / WEB2 / CHAT / LOG) OR Backstage ◇ CAM Blade
+                if hasBlade && !showFieldGuide {
+                    activeBladeView
+                        .scaleEffect(x: portalScaleX, y: portalScaleY, anchor: .center)
+                        .rotationEffect(.degrees(portalTwist))
+                        .opacity(portalOpacity)
+                        .padding(.vertical, 10)
+                        .padding(.trailing, 12)
                 }
-                .frame(width: rightW)
+
+                // Opposite-Side Editorial Spec Plate when '?' is tapped
+                if showFieldGuide {
+                    EditorialSpecPlate(note: activeFieldNote) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            showFieldGuide = false
+                        }
+                    }
+                    .padding(.vertical, 10)
+                    .padding(.trailing, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
             }
+            .frame(width: rightPortalW)
+            .animation(.spring(response: 0.36, dampingFraction: 0.84), value: hasBlade)
         }
     }
 
@@ -983,12 +1070,13 @@ struct ContentView: View {
 
                 Spacer(minLength: 2)
 
-                // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe (Audio-Reactive!)
+                // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe (Audio-Reactive + Black-Hole Vortex!)
                 SaticonAstrolabeView(
                     isLive: studio.previewCoordinator.hasFrame,
                     isRecording: studio.recorder.isRecording,
                     accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
-                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0
+                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0,
+                    vortexIntensity: vortexBoost
                 )
                 .frame(width: compact ? 84 : 126, height: compact ? 84 : 126)
                 .frame(maxWidth: .infinity)
@@ -2009,6 +2097,15 @@ struct ContentView: View {
     private var activeBladeView: some View {
         if spineMode == .live {
             switch liveTab {
+            case .dir:
+                ChamferedGlassBlade(
+                    code: "DIR // 02",
+                    title: studio.director.isListening ? "AI DIRECTOR • LIVE" : "AI DIRECTOR",
+                    accent: studio.director.isListening ? CyberTheme.mint : CyberTheme.copperGlow,
+                    onClose: { closeActiveBlade() }
+                ) {
+                    directorBladeBody
+                }
             case .web1, .web2:
                 ChamferedGlassBlade(
                     code: liveTab == .web1 ? "NET // 01" : "NET // 02",
@@ -2045,6 +2142,181 @@ struct ContentView: View {
             }
         } else if let mod = openModule {
             moduleBlade(for: mod)
+        }
+    }
+
+    // MARK: 02 — AI BROADCAST DIRECTOR BLADE (Duru Sans Captions + PubChem Molecules + Wikimedia Dossiers!)
+    private var directorBladeBody: some View {
+        VStack(spacing: 0) {
+            // 1. Live Producer Bar: LISTEN | SUB STYLE (YLW / B&W / OFF) | ON-AIR (TUBE+WEB)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    Button(action: { studio.toggleDirectorListening() }) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(studio.director.isListening ? CyberTheme.deepInk : CyberTheme.tally)
+                                .frame(width: 6, height: 6)
+                            Text(studio.director.isListening ? "LISTENING" : "START DIR")
+                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        }
+                        .foregroundColor(studio.director.isListening ? CyberTheme.deepInk : CyberTheme.ink)
+                        .padding(.horizontal, 7).padding(.vertical, 4.5)
+                        .background(studio.director.isListening ? CyberTheme.mint : CyberTheme.tally.opacity(0.30))
+                        .overlay(Rectangle().stroke(studio.director.isListening ? CyberTheme.mint : CyberTheme.tally, lineWidth: 0.8))
+                    }
+
+                    Button(action: { studio.director.cycleSubtitleStyle() }) {
+                        let st = studio.director.subtitleStyle
+                        Text(st.shortLabel)
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(st == .yellow ? CyberTheme.deepInk : (st == .bw ? CyberTheme.ink : CyberTheme.inkDim))
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(st == .yellow ? Color(red: 0.973, green: 0.863, blue: 0.361) : (st == .bw ? Color.black.opacity(0.85) : CyberTheme.voidBg.opacity(0.5)))
+                            .overlay(Rectangle().stroke(st == .yellow ? Color(red: 0.973, green: 0.863, blue: 0.361) : CyberTheme.celadon.opacity(0.35), lineWidth: 0.8))
+                    }
+
+                    Button(action: {
+                        studio.broadcastMode = (studio.broadcastMode == .tubeBlade) ? .tubeOnly : .tubeBlade
+                        studio.browser.overrideCaptureWebView = studio.director.stageWebView
+                    }) {
+                        let onAir = studio.broadcastMode.isOnAir
+                        Text(onAir ? "● ON-AIR" : "PRIVATE")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(onAir ? CyberTheme.deepInk : CyberTheme.inkDim)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(onAir ? CyberTheme.tally : CyberTheme.voidBg.opacity(0.5))
+                            .overlay(Rectangle().stroke(onAir ? CyberTheme.tally : CyberTheme.celadon.opacity(0.28), lineWidth: 0.8))
+                    }
+
+                    Button(action: {
+                        let all = DirectorMode.allCases
+                        let idx = ((all.firstIndex(of: studio.director.mode) ?? 0) + 1) % all.count
+                        studio.director.mode = all[idx]
+                    }) {
+                        Text(studio.director.mode.rawValue)
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(CyberTheme.copperGlow)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                    }
+
+                    Button(action: {
+                        let all = DirectorPacing.allCases
+                        let idx = ((all.firstIndex(of: studio.director.pacing) ?? 0) + 1) % all.count
+                        studio.director.pacing = all[idx]
+                    }) {
+                        Text(studio.director.pacing.rawValue)
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(CyberTheme.celadon)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.30), lineWidth: 0.8))
+                    }
+
+                    Button(action: { showGeminiKeyField.toggle() }) {
+                        let hasKey = !studio.director.geminiApiKey.trimmingCharacters(in: .whitespaces).isEmpty
+                        Text(hasKey ? "GEM ✓" : "KEY")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(hasKey ? CyberTheme.mint : CyberTheme.inkDim)
+                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(hasKey ? CyberTheme.mint.opacity(0.6) : CyberTheme.copperDim, lineWidth: 0.8))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+            }
+            .background(CyberTheme.voidBg.opacity(0.55))
+
+            // Optional Free Google AI Studio Gemini API Key input (collapsible)
+            if showGeminiKeyField {
+                HStack(spacing: 5) {
+                    SecureField("Paste free Gemini AI Studio key (optional)...", text: $studio.director.geminiApiKey)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundColor(CyberTheme.ink)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .background(CyberTheme.voidBg.opacity(0.8))
+                        .overlay(Rectangle().stroke(CyberTheme.mint.opacity(0.5), lineWidth: 0.8))
+                    Button("DONE") { showGeminiKeyField = false }
+                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.deepInk)
+                        .padding(.horizontal, 7).padding(.vertical, 5)
+                        .background(CyberTheme.mint)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+
+            // Co-Pilot Approval Strip (only when CO-PILOT mode has a queued visual!)
+            if let pending = studio.director.pendingCard {
+                HStack(spacing: 6) {
+                    Text("NEXT: \(pending.title.uppercased())")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.copperGlow)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("AIR") { studio.director.approvePendingCard() }
+                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.deepInk)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(CyberTheme.mint)
+                    Button("SKIP") { studio.director.skipPendingCard() }
+                        .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.inkDim)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(CyberTheme.copper.opacity(0.18))
+            }
+
+            // 2. Main Visual Stage WebView (PubChem glowing molecules + Wikimedia archival plates!)
+            PersistentWebViewHost(webView: studio.director.stageWebView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 4)
+                .padding(.top, 4)
+
+            // 3. Manual Instant Cue Bar + Recent Visual History Filmstrip
+            HStack(spacing: 4) {
+                TextField("Pull up molecule / person / place...", text: $studio.director.manualQuery)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(CyberTheme.ink)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { studio.director.triggerManualCue(studio.director.manualQuery) }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .background(CyberTheme.voidBg.opacity(0.75))
+                    .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                Button("CUE") { studio.director.triggerManualCue(studio.director.manualQuery) }
+                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                    .foregroundColor(CyberTheme.deepInk)
+                    .padding(.horizontal, 7).padding(.vertical, 5)
+                    .background(CyberTheme.copperGlow)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            if !studio.director.history.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(studio.director.history) { card in
+                            let isCur = (studio.director.activeCard?.id == card.id)
+                            Button(action: { studio.director.selectHistoryCard(card) }) {
+                                Text(card.title.uppercased())
+                                    .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                                    .foregroundColor(isCur ? CyberTheme.deepInk : CyberTheme.celadon)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                    .background(isCur ? CyberTheme.mint : CyberTheme.voidBg.opacity(0.6))
+                                    .overlay(Rectangle().stroke(isCur ? CyberTheme.mint : CyberTheme.copperDim, lineWidth: 0.7))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 5)
+                }
+            }
         }
     }
 

@@ -24,8 +24,8 @@ targets:
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.saticon.pocket
-        MARKETING_VERSION: "1.6.1"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.7.0"
+        CURRENT_PROJECT_VERSION: "11"
         SWIFT_VERSION: "5.9"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/SaticonPocket-Bridging-Header.h
         ENABLE_BITCODE: NO
@@ -45,6 +45,8 @@ targets:
       - sdk: VideoToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: Accelerate.framework
+      - sdk: Speech.framework
+      - sdk: NaturalLanguage.framework
       - sdk: Photos.framework
       - sdk: WebKit.framework
       - sdk: Network.framework

@@ -467,8 +467,9 @@ kernel void pass4_upscale_grade(
     texture3d<float, access::sample> lutTex     [[texture(1)]],
     texture2d<float, access::sample> spanTex    [[texture(2)]],
     texture2d<float, access::write>  outBGRA    [[texture(3)]],
-    texture2d<float, access::read>   prevProgIn [[texture(4)]],
-    constant SaticonUniforms& u                 [[buffer(0)]],
+    texture2d<float, access::read>   prevProgIn  [[texture(4)]],
+    texture2d<float, access::sample> subtitleTex [[texture(5)]],
+    constant SaticonUniforms& u                  [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
     if (int(gid.x) >= u.outWidth || int(gid.y) >= u.outHeight) return;
@@ -639,6 +640,16 @@ kernel void pass4_upscale_grade(
         float of = 0.5f / u.lutSize;
         float3 lutRgb = lutTex.sample(lutSamp, rgb * sc + of).rgb;
         rgb = mix(rgb, lutRgb, u.lutStrength);
+    }
+
+    // 6. Live Broadcast Yellow / B&W Duru Sans Subtitle Overlay (bottom 22% of 4:3 frame!)
+    float subU = (float(gx) + 0.5f) / float(activeW);
+    float subV = (float(gid.y) + 0.5f) / float(u.outHeight);
+    if (subV >= 0.78f && subV <= 1.0f) {
+        constexpr sampler subSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+        float4 subPx = subtitleTex.sample(subSamp, float2(subU, (subV - 0.78f) / 0.22f));
+        // Premultiplied RGBA composite (zero cost when transparent!)
+        rgb = rgb * (1.0f - subPx.a) + subPx.rgb;
     }
 
     outBGRA.write(float4(rgb.r, rgb.g, rgb.b, 1.0f), gid);

@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import Metal
 import simd
+import UIKit
 
 /// Swift mirror of `SaticonUniforms` in SaticonMetalShaders.metal (exact 4-byte aligned layout match!).
 struct SaticonUniforms {
@@ -100,6 +101,12 @@ final class MetalSaticonEngine {
     private var progTex: [MTLTexture] = []
     private var dummySpanTex: MTLTexture!
     private var dummyBrowserTex: MTLTexture!
+    private var dummySubtitleTex: MTLTexture!
+
+    // Live Duru Sans Broadcast Subtitle Overlay Texture (1440x240 RGBA8, updated only on text change!)
+    private let subtitleLock = NSLock()
+    private var subtitleTex: MTLTexture?
+    private var hasSubtitle: Bool = false
 
     // Double-buffered async neural pipeline resources (zero contention between Metal 59.94p & CoreML!)
     private let neuralQueue = DispatchQueue(label: "com.saticon.ane.async", qos: .userInteractive)
@@ -178,6 +185,9 @@ final class MetalSaticonEngine {
         }
         dummySpanTex = make2D(2, 2, .bgra8Unorm, [.shaderRead])
         dummyBrowserTex = make2D(2, 2, .rgba8Unorm, [.shaderRead])
+        dummySubtitleTex = make2D(2, 2, .rgba8Unorm, [.shaderRead])
+        let zeroPx = [UInt8](repeating: 0, count: 16)
+        dummySubtitleTex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: zeroPx, bytesPerRow: 8)
         tubeIntermediateTex = make2D(1440, 1080, .bgra8Unorm, [.shaderRead, .shaderWrite])
 
         // Allocate 2 reusable zero-copy IOSurface-backed 480x360 BGRA CVPixelBuffers for async CoreML SPAN
@@ -238,6 +248,95 @@ final class MetalSaticonEngine {
         }
         browserTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
         browserLock.unlock()
+    }
+
+    /// Renders crisp Yellow or B&W Duru Sans live captions into a 1440x240 Metal texture burned onto the bottom 22% of the 4:3 feed!
+    /// style: 0 = OFF, 1 = Classic Broadcast Yellow (#F8DC5C + black contour), 2 = B&W Cinema Bar
+    func updateSubtitleOverlay(text: String, style: Int) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if style == 0 || trimmed.isEmpty {
+            subtitleLock.lock()
+            hasSubtitle = false
+            subtitleLock.unlock()
+            return
+        }
+
+        let w = 1440
+        let h = 240
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format)
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.clear(CGRect(x: 0, y: 0, width: w, height: h))
+
+            let font = UIFont(name: "DuruSans-Regular", size: 46) ?? UIFont.systemFont(ofSize: 46, weight: .medium)
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            para.lineBreakMode = .byWordWrapping
+            para.lineSpacing = 6
+
+            let maxRect = CGRect(x: 72, y: 14, width: CGFloat(w - 144), height: CGFloat(h - 36))
+
+            if style == 2 {
+                // Classic B&W Cinema Subtitle Bar (crisp white Duru Sans on matte black bar)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor(red: 0.97, green: 0.98, blue: 0.98, alpha: 1.0),
+                    .paragraphStyle: para
+                ]
+                let ns = trimmed as NSString
+                let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
+                let boxW = min(CGFloat(w - 110), ceil(bounds.width) + 46)
+                let boxH = min(CGFloat(h - 24), ceil(bounds.height) + 22)
+                let boxRect = CGRect(x: (CGFloat(w) - boxW) * 0.5, y: CGFloat(h) - boxH - 22, width: boxW, height: boxH)
+                UIColor(white: 0.0, alpha: 0.82).setFill()
+                UIBezierPath(rect: boxRect).fill()
+                let drawRect = CGRect(x: boxRect.minX + 20, y: boxRect.minY + 10, width: boxRect.width - 40, height: boxRect.height - 16)
+                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
+            } else {
+                // Classic 35mm / Japanese Broadcast Yellow Duru Sans (#F8DC5C) with crisp black stroke + shadow!
+                let strokeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .strokeColor: UIColor.black,
+                    .strokeWidth: 9.0,
+                    .paragraphStyle: para
+                ]
+                let fillShadow = NSShadow()
+                fillShadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
+                fillShadow.shadowBlurRadius = 4.0
+                fillShadow.shadowOffset = CGSize(width: 0, height: 3)
+                let fillAttrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor(red: 0.973, green: 0.863, blue: 0.361, alpha: 1.0),
+                    .shadow: fillShadow,
+                    .paragraphStyle: para
+                ]
+                let ns = trimmed as NSString
+                let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
+                let textH = min(CGFloat(h - 28), ceil(bounds.height) + 8)
+                let drawRect = CGRect(x: maxRect.minX, y: CGFloat(h) - textH - 24, width: maxRect.width, height: textH)
+                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: strokeAttrs, context: nil)
+                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
+            }
+        }
+
+        guard let cgImg = img.cgImage else { return }
+        let bpr = w * 4
+        var raw = [UInt8](repeating: 0, count: bpr * h)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else { return }
+        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        subtitleLock.lock()
+        if subtitleTex == nil {
+            subtitleTex = make2D(w, h, .rgba8Unorm, [.shaderRead])
+        }
+        subtitleTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+        hasSubtitle = true
+        subtitleLock.unlock()
     }
 
     func loadCubeLUT(url: URL) throws -> String {
@@ -431,6 +530,9 @@ final class MetalSaticonEngine {
             }
 
             let curProgTex = progTex[Int(parity)]
+            subtitleLock.lock()
+            let boundSubTex: MTLTexture = (hasSubtitle ? subtitleTex : nil) ?? dummySubtitleTex
+            subtitleLock.unlock()
             var uf = u
             uf.fieldParity = parity
             uf.frameIndex = outFieldCounter
@@ -493,6 +595,7 @@ final class MetalSaticonEngine {
                     enc.setTexture(readSpanTex, index: 2)
                     enc.setTexture(pass4Target, index: 3)
                     enc.setTexture(readRefTex, index: 4)
+                    enc.setTexture(boundSubTex, index: 5)
                     enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                     enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
 
@@ -614,6 +717,7 @@ final class MetalSaticonEngine {
                         enc.setTexture(boundSpanTex, index: 2)
                         enc.setTexture(pass4Target, index: 3)
                         enc.setTexture(progTex[0], index: 4)
+                        enc.setTexture(boundSubTex, index: 5)
                         enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                         enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
 
@@ -655,6 +759,7 @@ final class MetalSaticonEngine {
                         enc.setTexture(boundSpanTex, index: 2)
                         enc.setTexture(pass4Target, index: 3)
                         enc.setTexture(progTex[0], index: 4)
+                        enc.setTexture(boundSubTex, index: 5)
                         enc.setBytes(&uf, length: MemoryLayout<SaticonUniforms>.stride, index: 0)
                         enc.dispatchThreadgroups(gridTube, threadsPerThreadgroup: tg)
 
