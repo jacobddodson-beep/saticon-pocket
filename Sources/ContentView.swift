@@ -43,6 +43,13 @@ final class SaticonStudioModel: ObservableObject {
     @Published var youtubeVideoID: String = ""
     @Published var showGuides: Bool = false
 
+    // Pre-Stream Zero-Box Conservatory & Old-School Corner-Stretch CRT Static Entrance!
+    @Published var hideFeedUntilLive: Bool = true
+    @Published var manualFeedOpen: Bool = false
+    @Published var tubeRevealProgress: Double = 0.0
+    private var revealTimer: Timer?
+    private var revealAnimToken: Int = 0
+
     // Live output render & A19 Pro telemetry (updated 1 Hz)
     @Published var renderFps: Double = 0.0
     @Published var aneMs: Double = 0.0
@@ -209,6 +216,7 @@ final class SaticonStudioModel: ObservableObject {
             comp.mode = Int32(self.broadcastMode.rawValue)
             comp.crtScanlines = self.osCrtScanlines
             comp.isRecording = self.recorder.isRecording ? 1 : 0
+            comp.tubeReveal = Float(self.tubeRevealProgress)
 
             let outFrames: [MetalSaticonEngine.FieldOutput] = renderY.withUnsafeBytes { yp in
                 renderCb.withUnsafeBytes { cbp in
@@ -275,6 +283,9 @@ final class SaticonStudioModel: ObservableObject {
             sfx.play(.recStop)
             recorder.stopRecording()
             audio.releaseConsumer("rec")
+            if !youtube.isStreaming && hideFeedUntilLive && !manualFeedOpen {
+                animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: false)
+            }
         } else {
             sfx.play(.recStart)
             if recorder.includeMicAudio {
@@ -285,6 +296,9 @@ final class SaticonStudioModel: ObservableObject {
                 height: Int(uniforms.outHeight),
                 codec: recordCodec
             )
+            if tubeRevealProgress < 0.5 {
+                animateTubeReveal(toOpen: true, preDelay: 0.18, playBell: false)
+            }
         }
     }
 
@@ -297,6 +311,9 @@ final class SaticonStudioModel: ObservableObject {
                 recorder.stopRecording()
                 audio.releaseConsumer("rec")
             }
+            if !recorder.isRecording && hideFeedUntilLive && !manualFeedOpen {
+                animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: false)
+            }
         } else if youtube.streamKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             openCastDrawerIfEmpty()
         } else {
@@ -304,6 +321,11 @@ final class SaticonStudioModel: ObservableObject {
             if youtube.includeMicAudio {
                 audio.acquireConsumer("stream")
             }
+            // Start stream with ZERO feed box so viewers see pure botanical conservatory first,
+            // then erupt out of the top-left corner as old-school CRT static into live 1983 Saticon!
+            revealTimer?.invalidate()
+            revealTimer = nil
+            tubeRevealProgress = 0.0
             youtube.startStream(
                 width: activeOutputWidth,
                 height: Int(uniforms.outHeight)
@@ -318,7 +340,73 @@ final class SaticonStudioModel: ObservableObject {
                     codec: recordCodec
                 )
             }
+            animateTubeReveal(toOpen: true, preDelay: 0.45, playBell: true)
         }
+    }
+
+    /// Smoothly animates the 4:3 feed window out of / back into the top-left corner as animated CRT static.
+    /// Drives BOTH SwiftUI CRTStaticCornerRevealView AND Metal pass5_os_compositor simultaneously!
+    func animateTubeReveal(toOpen: Bool, preDelay: Double = 0.0, playBell: Bool = true) {
+        revealAnimToken += 1
+        let token = revealAnimToken
+        revealTimer?.invalidate()
+        revealTimer = nil
+
+        let target: Double = toOpen ? 1.0 : 0.0
+        if abs(tubeRevealProgress - target) < 0.005 && preDelay <= 0.001 {
+            tubeRevealProgress = target
+            return
+        }
+
+        let startRamp: () -> Void = { [weak self] in
+            guard let self = self, self.revealAnimToken == token else { return }
+            if playBell {
+                self.sfx.play(toOpen ? .blackHoleExpand : .blackHoleCollapse)
+            }
+            let startVal = self.tubeRevealProgress
+            let duration = toOpen ? 1.08 : 0.42
+            let startTime = CFAbsoluteTimeGetCurrent()
+            self.revealTimer?.invalidate()
+            self.revealTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
+                guard let self = self, self.revealAnimToken == token else {
+                    t.invalidate()
+                    return
+                }
+                let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+                let u = min(1.0, max(0.0, elapsed / duration))
+                self.tubeRevealProgress = startVal + (target - startVal) * u
+                if u >= 1.0 {
+                    self.tubeRevealProgress = target
+                    t.invalidate()
+                    self.revealTimer = nil
+                }
+            }
+        }
+
+        if preDelay > 0.005 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + preDelay, execute: startRamp)
+        } else {
+            startRamp()
+        }
+    }
+
+    func toggleManualFeed() {
+        if tubeRevealProgress > 0.5 {
+            manualFeedOpen = false
+            animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: true)
+        } else {
+            manualFeedOpen = true
+            animateTubeReveal(toOpen: true, preDelay: 0.0, playBell: true)
+        }
+    }
+
+    func replayFeedCornerIntro() {
+        revealAnimToken += 1
+        revealTimer?.invalidate()
+        revealTimer = nil
+        manualFeedOpen = true
+        tubeRevealProgress = 0.0
+        animateTubeReveal(toOpen: true, preDelay: 0.36, playBell: true)
     }
 
     func toggleDirectorListening() {
@@ -334,8 +422,17 @@ final class SaticonStudioModel: ObservableObject {
     func toggleDemo() {
         let next = !receiver.demoMode
         receiver.setDemoMode(next)
-        if !next && !receiver.isReceivingLive {
+        if next {
+            manualFeedOpen = true
+            if tubeRevealProgress < 0.5 {
+                animateTubeReveal(toOpen: true, preDelay: 0.0, playBell: true)
+            }
+        } else if !receiver.isReceivingLive {
             previewCoordinator.clear()
+            if !isLiveOrRec {
+                manualFeedOpen = false
+                animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: false)
+            }
         }
     }
 
@@ -535,6 +632,15 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: spineMode) { _, _ in
+            syncFeedVisibilityForCurrentMode()
+        }
+        .onChange(of: studio.previewCoordinator.hasFrame) { _, _ in
+            syncFeedVisibilityForCurrentMode()
+        }
+        .onChange(of: studio.hideFeedUntilLive) { _, _ in
+            syncFeedVisibilityForCurrentMode()
+        }
         .fileImporter(isPresented: $showLutPicker, allowedContentTypes: [.data, .plainText]) { res in
             if case .success(let url) = res {
                 studio.importCubeLUT(url: url)
@@ -724,7 +830,29 @@ struct ContentView: View {
         }
     }
 
+    private func syncFeedVisibilityForCurrentMode() {
+        let shouldShow: Bool
+        if studio.isLiveOrRec || studio.manualFeedOpen {
+            shouldShow = true
+        } else if spineMode == .rig {
+            // In private RIG 83 setup mode, show feed once VRD-MC3 signal arrives so you can focus & grade!
+            shouldShow = studio.previewCoordinator.hasFrame
+        } else {
+            // In viewer-facing LIVE OS mode: NO empty screen or box at all until streaming begins!
+            shouldShow = (!studio.hideFeedUntilLive && studio.previewCoordinator.hasFrame)
+        }
+        let isCurrentlyOpen = studio.tubeRevealProgress > 0.5
+        if shouldShow != isCurrentlyOpen {
+            studio.animateTubeReveal(toOpen: shouldShow, preDelay: 0.0, playBell: shouldShow)
+        }
+    }
+
     private func selectLiveTab(_ tab: LiveDeskTab) {
+        // Tapping TUBE while already viewing TUBE toggles the feed window ON/OFF with the corner-stretch static reveal!
+        if tab == .tube && liveTab == .tube && !hasAnyBladeOpen {
+            studio.toggleManualFeed()
+            return
+        }
         let useSubBell = (tab == .cam && !camSubOpen)
         performBlackHoleTabSwitch(expandSFX: useSubBell ? .subBladeOpen : .blackHoleExpand) {
             switch tab {
@@ -1172,6 +1300,14 @@ struct ContentView: View {
 
                     Spacer(minLength: 2)
 
+                    Button(action: { studio.toggleManualFeed() }) {
+                        Text(studio.tubeRevealProgress > 0.5 ? "FEED" : "SHOW")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint : CyberTheme.copperGlow)
+                    }
+
+                    Spacer(minLength: 2)
+
                     Button(action: {
                         studio.sfx.play(.muteToggle)
                         studio.audio.toggleMute()
@@ -1360,6 +1496,14 @@ struct ContentView: View {
                     .frame(width: 22, height: 22)
             }
 
+            Button(action: { studio.toggleManualFeed() }) {
+                Text(studio.tubeRevealProgress > 0.5 ? "FEED" : "SHOW")
+                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                    .foregroundColor(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint : CyberTheme.copperGlow)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .overlay(Rectangle().stroke(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint.opacity(0.45) : CyberTheme.copperDim, lineWidth: 0.7))
+            }
+
             Button(action: {
                 studio.sfx.play(.muteToggle)
                 studio.audio.toggleMute()
@@ -1542,66 +1686,38 @@ struct ContentView: View {
     }
 
     // ========================================================================
-    // UNCLUTTERED 4:3 VIEWFINDER (Zero Clutter + Pinch-to-Zoom + Brackets!)
+    // UNCLUTTERED 4:3 VIEWFINDER (Zero Empty Box Before Stream -> Corner-Stretch
+    // Old-School CRT Static Grow-Out -> Locked 1983 Saticon Tube!)
     // ========================================================================
     private func unclutteredViewfinder(isLandscape: Bool) -> some View {
-        ZStack {
-            ZoomableMetalPreview(coordinator: studio.previewCoordinator, zoomScale: $zoomScale)
+        CRTStaticCornerRevealView(
+            revealProgress: CGFloat(studio.tubeRevealProgress),
+            hasVideoSignal: studio.previewCoordinator.hasFrame,
+            isTallyActive: studio.isLiveOrRec
+        ) {
+            ZStack {
+                ZoomableMetalPreview(coordinator: studio.previewCoordinator, zoomScale: $zoomScale)
 
-            if studio.showGuides && studio.previewCoordinator.hasFrame {
-                GeometryReader { g in
-                    ZStack {
-                        Rectangle()
-                            .stroke(CyberTheme.copper.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                            .frame(width: g.size.width * 0.90, height: g.size.height * 0.90)
-                        Path { p in
-                            let cx = g.size.width * 0.5
-                            let cy = g.size.height * 0.5
-                            p.move(to: CGPoint(x: cx - 9, y: cy)); p.addLine(to: CGPoint(x: cx + 9, y: cy))
-                            p.move(to: CGPoint(x: cx, y: cy - 9)); p.addLine(to: CGPoint(x: cx, y: cy + 9))
+                if studio.showGuides && studio.previewCoordinator.hasFrame {
+                    GeometryReader { g in
+                        ZStack {
+                            Rectangle()
+                                .stroke(CyberTheme.copper.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                                .frame(width: g.size.width * 0.90, height: g.size.height * 0.90)
+                            Path { p in
+                                let cx = g.size.width * 0.5
+                                let cy = g.size.height * 0.5
+                                p.move(to: CGPoint(x: cx - 9, y: cy)); p.addLine(to: CGPoint(x: cx + 9, y: cy))
+                                p.move(to: CGPoint(x: cx, y: cy - 9)); p.addLine(to: CGPoint(x: cx, y: cy + 9))
+                            }
+                            .stroke(CyberTheme.copper.opacity(0.65), lineWidth: 1)
                         }
-                        .stroke(CyberTheme.copper.opacity(0.65), lineWidth: 1)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
-            }
-
-            if !studio.previewCoordinator.hasFrame {
-                VStack(spacing: 12) {
-                    SaticonAstrolabeView(isLive: false, isRecording: false, accent: CyberTheme.jade)
-                        .frame(width: isLandscape ? 88 : 74, height: isLandscape ? 88 : 74)
-
-                    Text("SATICON // 1983")
-                        .font(.system(size: 12, weight: .black, design: .monospaced))
-                        .tracking(2.2)
-                        .foregroundColor(CyberTheme.ink)
-
-                    Text(studio.hardware.usbEthernetConnected
-                         ? "VRD-MC3 LINKED (\(studio.hardware.usbLocalIP)) • WAITING FOR DIRECT PRINT VIDEO"
-                         : "CONNECT SONY VRD-MC3 (USB-C) & START DIRECT PRINT")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundColor(CyberTheme.inkDim)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-
-                    Button(action: { studio.toggleDemo() }) {
-                        HStack(spacing: 6) {
-                            DiamondShape().fill(CyberTheme.mint).frame(width: 6, height: 6)
-                            Text("SIGNAL GENERATOR")
-                        }
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(CyberTheme.ink)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(CyberTheme.glass)
-                        .overlay(Rectangle().stroke(CyberTheme.copper, lineWidth: 1))
-                    }
-                }
-                .padding(16)
             }
         }
-        .background(Color.black)
-        .overlay(ViewfinderBracketsOverlay(isTallyActive: studio.isLiveOrRec))
     }
 
     // ========================================================================
@@ -2156,6 +2272,21 @@ struct ContentView: View {
                 underlinedField("RTMP URL", text: $studio.youtube.rtmpURL, secure: false)
                 underlinedField("YouTube Stream Key", text: $studio.youtube.streamKey, secure: true)
                 underlinedField("Live Video ID (for Chat)", text: $studio.youtubeVideoID, secure: false)
+            }
+
+            archSwitch("Hide Feed Until Live (Static Intro)", isOn: $studio.hideFeedUntilLive, note: SaticonFieldGuide.streaming)
+
+            Button(action: { studio.replayFeedCornerIntro() }) {
+                HStack(spacing: 6) {
+                    DiamondShape().fill(CyberTheme.celadon).frame(width: 5, height: 5)
+                    Text("REPLAY CORNER STATIC INTRO")
+                        .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.celadon)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(CyberTheme.voidBg.opacity(0.55))
+                .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.55), lineWidth: 0.8))
             }
 
             archSwitch("Stream Mic Audio", isOn: $studio.youtube.includeMicAudio, note: SaticonFieldGuide.streaming)

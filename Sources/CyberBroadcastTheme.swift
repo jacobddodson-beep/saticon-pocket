@@ -1668,3 +1668,200 @@ struct EditorialSpecPlate: View {
         }
     }
 }
+
+// ============================================================================
+// OLD-SCHOOL CORNER-STRETCHING CRT STATIC TAB REVEAL
+// Until streaming begins (revealProgress == 0), renders NOTHING — zero empty
+// box, zero brackets, pure botanical conservatory! When triggered, stretches
+// outward from the top-left corner with classic 2002 OS wireframe zoom echoes
+// filled with animated broadcast CRT static snow, then locks into live Saticon!
+// ============================================================================
+struct CRTStaticCornerRevealView<Content: View>: View {
+    let revealProgress: CGFloat
+    let hasVideoSignal: Bool
+    let isTallyActive: Bool
+    @ViewBuilder let content: () -> Content
+
+    private static func cornerScale(_ p: CGFloat) -> (sx: CGFloat, sy: CGFloat) {
+        let clamped = min(max(p, 0), 1)
+        let ux = min(max(clamped / 0.44, 0), 1)
+        let sx = 0.025 + 0.975 * (1.0 - pow(1.0 - ux, 3.2))
+        let uy = min(max((clamped - 0.08) / 0.48, 0), 1)
+        let sy = 0.025 + 0.975 * (1.0 - pow(1.0 - uy, 2.8))
+        return (sx, sy)
+    }
+
+    var body: some View {
+        let p = min(max(revealProgress, 0), 1)
+        if p <= 0.002 {
+            // Completely absent until streaming starts — ZERO empty box or screen!
+            Color.clear
+                .allowsHitTesting(false)
+        } else {
+            let (sx, sy) = Self.cornerScale(p)
+            let lockU = min(max((p - 0.46) / 0.52, 0), 1)
+            let staticMix: Double = hasVideoSignal ? pow(1.0 - Double(lockU), 1.55) : 1.0
+            let needsAnimation = (p < 0.998) || !hasVideoSignal
+
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                let curW = max(4, w * sx)
+                let curH = max(4, h * sy)
+
+                ZStack(alignment: .topLeading) {
+                    // Retro 1998-2002 OS zoom-rect wireframe echo trails shooting out of top-left corner!
+                    if p < 0.58 {
+                        ForEach(1...2, id: \.self) { echo in
+                            let er = max(0.005, p - CGFloat(echo) * 0.075)
+                            let es = Self.cornerScale(er)
+                            let fade = Double(1.0 - p / 0.58) * (echo == 1 ? 0.72 : 0.38)
+                            Rectangle()
+                                .stroke(echo == 1 ? CyberTheme.celadon.opacity(fade) : CyberTheme.copper.opacity(fade), lineWidth: 1.2)
+                                .frame(width: max(4, w * es.sx), height: max(4, h * es.sy))
+                                .allowsHitTesting(false)
+                        }
+                    }
+
+                    // Expanding 4:3 CRT Window anchored to top-left corner!
+                    ZStack {
+                        if hasVideoSignal {
+                            content()
+                                .opacity(p < 0.42 ? 0.0 : Double(min(1.0, (p - 0.36) / 0.42)))
+                        } else {
+                            Color(red: 0.02, green: 0.04, blue: 0.04)
+                        }
+
+                        // Animated Analog Broadcast CRT Static Snow + Tracking Lock Scan-Band
+                        if needsAnimation && staticMix > 0.008 {
+                            CRTStaticNoiseOverlay(
+                                intensity: staticMix,
+                                lockProgress: hasVideoSignal ? Double(lockU) : -1.0,
+                                showWaitingTag: !hasVideoSignal && p > 0.72
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: curW, height: curH)
+                    .background(Color.black)
+                    .clipped()
+                    .overlay(
+                        Rectangle()
+                            .stroke(
+                                p < 0.65
+                                    ? CyberTheme.celadon.opacity(0.85)
+                                    : (isTallyActive ? CyberTheme.tally.opacity(0.65) : CyberTheme.copper.opacity(0.45)),
+                                lineWidth: p < 0.65 ? 1.5 : 0.9
+                            )
+                    )
+                    .overlay(
+                        ViewfinderBracketsOverlay(isTallyActive: isTallyActive)
+                            .opacity(Double(min(1.0, max(0.0, (p - 0.32) / 0.38))))
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Fast 30fps procedural CRT broadcast static snow + analog horizontal sync tracking bar!
+private struct CRTStaticNoiseOverlay: View {
+    let intensity: Double
+    let lockProgress: Double   // 0..1 sweeps tracking bar down; -1 = pure standby static
+    let showWaitingTag: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let tick = UInt64(timeline.date.timeIntervalSinceReferenceDate * 30.0)
+            let t = timeline.date.timeIntervalSinceReferenceDate
+
+            ZStack(alignment: .bottomLeading) {
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+                    guard w > 2, h > 2 else { return }
+
+                    // Deep CRT phosphor base
+                    ctx.fill(
+                        Path(CGRect(origin: .zero, size: size)),
+                        with: .color(Color(red: 0.04, green: 0.07, blue: 0.07).opacity(intensity * 0.96))
+                    )
+
+                    // Deterministic fast xorshift64 per frame for crisp analog snow blocks & horizontal RF streaks!
+                    var rng: UInt64 = (tick &* 6364136223846793005) ^ 0x5A71C083_1983BEEF
+                    func nextRand() -> Double {
+                        rng ^= rng << 13
+                        rng ^= rng >> 7
+                        rng ^= rng << 17
+                        return Double(rng & 0xFFFF) / 65535.0
+                    }
+
+                    // 1. Horizontal broadcast static raster bands (fast & ultra-authentic!)
+                    let rows = min(72, max(16, Int(h / 4.0)))
+                    let rowH = h / CGFloat(rows)
+                    for r in 0..<rows {
+                        let y = CGFloat(r) * rowH
+                        let rf = nextRand()
+                        let roll = 0.78 + 0.22 * sin(Double(r) * 0.14 - t * 8.5)
+                        let bandBright = (0.12 + rf * 0.42) * roll * intensity
+                        ctx.fill(
+                            Path(CGRect(x: 0, y: y, width: w, height: max(1.0, rowH * 0.72))),
+                            with: .color(Color(red: 0.76, green: 0.95, blue: 0.89).opacity(bandBright * 0.58))
+                        )
+
+                        // 4 crisp phosphor snow dashes per scanline
+                        for _ in 0..<4 {
+                            let sx = CGFloat(nextRand()) * w
+                            let sw = CGFloat(3.0 + nextRand() * 18.0)
+                            let sb = nextRand()
+                            let col = sb > 0.35
+                                ? Color(red: 0.88, green: 0.99, blue: 0.95).opacity(sb * intensity * 0.82)
+                                : Color.black.opacity((1.0 - sb) * intensity * 0.75)
+                            ctx.fill(Path(CGRect(x: sx, y: y, width: sw, height: max(1.2, rowH * 0.65))), with: .color(col))
+                        }
+                    }
+
+                    // 2. Sweeping horizontal analog tracking-lock scan band during static -> live transition!
+                    if lockProgress > 0.01 && lockProgress < 0.98 {
+                        let bandY = CGFloat(lockProgress) * h
+                        let bandH = max(14.0, h * 0.08)
+                        let bandFade = (1.0 - lockProgress * 0.55)
+                        ctx.fill(
+                            Path(CGRect(x: 0, y: bandY - bandH * 0.5, width: w, height: bandH)),
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    .clear,
+                                    CyberTheme.celadon.opacity(0.62 * bandFade),
+                                    Color.white.opacity(0.75 * bandFade),
+                                    CyberTheme.celadon.opacity(0.42 * bandFade),
+                                    .clear
+                                ]),
+                                startPoint: CGPoint(x: 0, y: bandY - bandH * 0.5),
+                                endPoint: CGPoint(x: 0, y: bandY + bandH * 0.5)
+                            )
+                        )
+                    }
+                }
+
+                // Tiled optical film grain shimmer on top of static for true 1983 snow texture
+                Image(uiImage: OpticalGrainCache.tileImage)
+                    .resizable(resizingMode: .tile)
+                    .opacity(intensity * 0.42)
+                    .blendMode(.overlay)
+
+                if showWaitingTag {
+                    HStack(spacing: 5) {
+                        DiamondShape().fill(CyberTheme.copperGlow).frame(width: 5, height: 5)
+                        Text("TUNING // WAITING FOR SATICON SIGNAL")
+                            .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(CyberTheme.pearl.opacity(0.88))
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(CyberTheme.voidBg.opacity(0.72))
+                    .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+                    .padding(10)
+                }
+            }
+        }
+    }
+}

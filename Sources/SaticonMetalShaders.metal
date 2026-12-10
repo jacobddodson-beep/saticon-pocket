@@ -670,6 +670,7 @@ struct OSCompositorUniforms {
     int   outHeight;     // 1080
     int   browserW;      // aspect-correct browser capture width
     int   browserH;      // aspect-correct browser capture height
+    float tubeReveal;    // 0.0 = absent (no box!), 0.0..1.0 = corner-stretch CRT static grow-out, 1.0 = live
 };
 
 inline bool inRect(float2 p, float4 r) {
@@ -823,14 +824,74 @@ kernel void pass5_os_compositor(
         col = copper;
     }
 
-    // 4. Draw Live 59.94p 1983 Saticon Tube Window (exact 4:3 + crisp copper/tally frame!)
-    if (inRect(px, tubeRect)) {
-        float2 tUV = (px - tubeRect.xy) / tubeRect.zw;
-        col = tubeTex.sample(linSamp, clamp(tUV, float2(0.001f), float2(0.999f))).rgb;
-    }
+    // 4. Draw Live 59.94p 1983 Saticon Tube Window (0.0 = completely absent, 0..1 = old-school corner-stretch CRT static grow-out!)
+    float rev = clamp(c.tubeReveal, 0.0f, 1.0f);
     float3 frameCol = (c.isRecording != 0) ? tally : copper;
-    if (onRectBorder(px, tubeRect, 2.0f)) {
-        col = frameCol;
+
+    if (rev >= 0.999f) {
+        if (inRect(px, tubeRect)) {
+            float2 tUV = (px - tubeRect.xy) / tubeRect.zw;
+            col = tubeTex.sample(linSamp, clamp(tUV, float2(0.001f), float2(0.999f))).rgb;
+        }
+        if (onRectBorder(px, tubeRect, 2.0f)) {
+            col = frameCol;
+        }
+    } else if (rev > 0.002f) {
+        // 2-stage old-school OS tab zoom anchored at top-left corner (horizontal whips out first, vertical unfurls behind!)
+        float ux = clamp(rev / 0.44f, 0.0f, 1.0f);
+        float sx = mix(0.025f, 1.0f, 1.0f - pow(1.0f - ux, 3.2f));
+        float uy = clamp((rev - 0.08f) / 0.48f, 0.0f, 1.0f);
+        float sy = mix(0.025f, 1.0f, 1.0f - pow(1.0f - uy, 2.8f));
+        float4 curRect = float4(tubeRect.x, tubeRect.y, tubeRect.z * sx, tubeRect.w * sy);
+
+        // Two retro 1998-2002 OS zoom-rect wireframe echoes trailing behind the growing corner tab
+        if (rev < 0.58f) {
+            for (int e = 1; e <= 2; ++e) {
+                float er = max(0.005f, rev - float(e) * 0.075f);
+                float eux = clamp(er / 0.44f, 0.0f, 1.0f);
+                float esx = mix(0.025f, 1.0f, 1.0f - pow(1.0f - eux, 3.2f));
+                float euy = clamp((er - 0.08f) / 0.48f, 0.0f, 1.0f);
+                float esy = mix(0.025f, 1.0f, 1.0f - pow(1.0f - euy, 2.8f));
+                float4 eRect = float4(tubeRect.x, tubeRect.y, tubeRect.z * esx, tubeRect.w * esy);
+                if (onRectBorder(px, eRect, 1.5f)) {
+                    float fade = (1.0f - rev / 0.58f) * (e == 1 ? 0.65f : 0.35f);
+                    col = mix(col, (e == 1) ? jade : copper, fade);
+                }
+            }
+        }
+
+        if (inRect(px, curRect)) {
+            float2 tUV = (px - curRect.xy) / max(curRect.zw, float2(1.0f));
+            // Subtle analog horizontal sync jitter as the tube locks in
+            float lockU = clamp((rev - 0.46f) / 0.52f, 0.0f, 1.0f);
+            float staticMix = pow(1.0f - lockU, 1.55f);
+            float bandDist = fabs(tUV.y - lockU);
+            float trackBand = (lockU > 0.01f && lockU < 0.98f) ? exp(-bandDist * bandDist * 190.0f) * (1.0f - lockU * 0.4f) : 0.0f;
+
+            // Fine broadcast CRT TV static snow (crisp 3px analog grain + horizontal scanline streaks)
+            uint2 staticCell = uint2(uint(px.x) / 3u, uint(px.y) / 2u);
+            uint hPx = pcgHash(staticCell.x * 1973u + staticCell.y * 9277u + c.frameIndex * 26699u);
+            uint hRow = pcgHash(staticCell.y * 4099u + c.frameIndex * 7919u);
+            float snow = float(hPx & 0xFFFFu) / 65535.0f;
+            float rowStreak = (float(hRow & 0xFFFFu) / 65535.0f) * 0.28f;
+            float rollBar = 0.82f + 0.18f * sin((tUV.y * 6.28318f) - tSec * 9.5f);
+            float scanDim = (fmod(px.y, 4.0f) < 2.0f) ? 1.0f : 0.72f;
+            float lumaSnow = clamp((snow * 0.78f + rowStreak) * rollBar * scanDim, 0.03f, 0.96f);
+            // Authentic slightly-celadon vintage monitor phosphor monochrome snow
+            float3 staticCol = float3(lumaSnow * 0.88f, lumaSnow * 0.98f, lumaSnow * 0.94f);
+
+            // Sample live 1983 Saticon with subtle sync tear right on the tracking lock band
+            float tear = (trackBand * 0.045f) * (snow - 0.5f);
+            float3 liveCol = tubeTex.sample(linSamp, clamp(float2(tUV.x + tear, tUV.y), float2(0.001f), float2(0.999f))).rgb;
+
+            float totalSnow = clamp(staticMix + trackBand * 0.72f, 0.0f, 1.0f);
+            col = mix(liveCol, staticCol, totalSnow);
+        }
+
+        if (onRectBorder(px, curRect, 2.0f)) {
+            float flash = clamp(1.0f - rev * 1.4f, 0.0f, 1.0f);
+            col = mix(frameCol, float3(0.82f, 0.99f, 0.92f), flash * 0.75f);
+        }
     }
 
     // 5. Optional Subtle Vintage CRT Phosphor Scanlines + Gentle Edge Vignette across the Broadcast Frame!

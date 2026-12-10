@@ -56,6 +56,7 @@ struct OSCompositorUniforms {
     var outHeight: Int32 = 1080
     var browserW: Int32 = 0
     var browserH: Int32 = 0
+    var tubeReveal: Float = 1.0
 }
 
 /// Pacing mode for A19 Pro 2xLiveActionV1_SPAN.
