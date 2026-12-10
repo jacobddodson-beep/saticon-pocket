@@ -7,11 +7,25 @@ enum SaticonSFX: CaseIterable {
     case blackHoleCollapse // Gravitational vortex pull into spinning Astrolabe
     case blackHoleExpand   // Crystalline celadon unfurl erupting out of Astrolabe
     case subBladeOpen      // Delicate brass/glass double-relay fan-out (◇ CAM)
-    case directorCue       // Dreamy NHK/ALTIMIT 3-note shimmer when DIR drops a visual plate
+    case directorCue       // Dreamy NHK/ALTIMIT 4-note shimmer when DIR drops a visual plate
     case recStart          // 1983 broadcast relay click + warm double-tone tally confirm
     case recStop           // Warm descending tape-stop relay latch
     case muteToggle        // Subtle tactile broadcast desk switch click
     case rotatePrism       // Ethereal glass prism whoosh on screen orientation change
+
+    var wavBaseName: String {
+        switch self {
+        case .blackHoleCollapse: return "01_blackhole_collapse"
+        case .blackHoleExpand:   return "02_blackhole_reemerge"
+        case .diamondTap:        return "03_altimit_diamond_tap"
+        case .subBladeOpen:      return "04_cam_subblade_fanout"
+        case .directorCue:       return "05_dir_visual_cue"
+        case .recStart:          return "06_rec_start_tally"
+        case .recStop:           return "07_rec_stop_latch"
+        case .muteToggle:        return "08_mic_mute_switch"
+        case .rotatePrism:       return "09_rotate_prism_sweep"
+        }
+    }
 }
 
 /// Pure 48 kHz procedural synthesizer & 4-voice polyphonic SFX player.
@@ -72,8 +86,8 @@ final class SaticonSFXEngine: ObservableObject {
 
         // 1. Feed directly into YouTube Live & MasterRecorder broadcast audio bus (crystal clear!)
         if routeToStream {
-            // Broadcast bus sits ~8 dB gentler than local phone speaker so it never overwhelms voice
-            onBroadcastSFX?(rawSamples, finalGain * 0.42)
+            // Balanced studio broadcast SFX level right alongside your voice (protected by -1 dBFS limiter!)
+            onBroadcastSFX?(rawSamples, finalGain * 0.62)
         }
 
         // 2. Polyphonic local iPhone playback (zero clipping, overlaps gracefully!)
@@ -96,19 +110,40 @@ final class SaticonSFXEngine: ObservableObject {
     // =========================================================================
     // PROCEDURAL 48 kHz 2002 TOKYO / ALTIMIT / OPTICAL BROADCAST SOUND DESIGN
     // =========================================================================
+    private func loadBundledWAV(_ name: String) -> [Float]? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
+              let file = try? AVAudioFile(forReading: url) else { return nil }
+        let frames = AVAudioFrameCount(file.length)
+        guard frames > 0,
+              let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: file.fileFormat.sampleRate, channels: file.fileFormat.channelCount, interleaved: false),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { return nil }
+        do {
+            try file.read(into: buf)
+        } catch {
+            return nil
+        }
+        guard let ch0 = buf.floatChannelData?[0] else { return nil }
+        let count = Int(buf.frameLength)
+        return Array(UnsafeBufferPointer(start: ch0, count: count))
+    }
+
     private func bakeAllWaveforms() {
         for sfx in SaticonSFX.allCases {
             let data: [Float]
-            switch sfx {
-            case .diamondTap:        data = synthDiamondTap()
-            case .blackHoleCollapse: data = synthBlackHoleCollapse()
-            case .blackHoleExpand:   data = synthBlackHoleExpand()
-            case .subBladeOpen:      data = synthSubBladeOpen()
-            case .directorCue:       data = synthDirectorCue()
-            case .recStart:          data = synthRecStart()
-            case .recStop:           data = synthRecStop()
-            case .muteToggle:        data = synthMuteToggle()
-            case .rotatePrism:       data = synthRotatePrism()
+            if let wav = loadBundledWAV(sfx.wavBaseName) {
+                data = wav
+            } else {
+                switch sfx {
+                case .diamondTap:        data = synthDiamondTap()
+                case .blackHoleCollapse: data = synthBlackHoleCollapse()
+                case .blackHoleExpand:   data = synthBlackHoleExpand()
+                case .subBladeOpen:      data = synthSubBladeOpen()
+                case .directorCue:       data = synthDirectorCue()
+                case .recStart:          data = synthRecStart()
+                case .recStop:           data = synthRecStop()
+                case .muteToggle:        data = synthMuteToggle()
+                case .rotatePrism:       data = synthRotatePrism()
+                }
             }
             samplesBySFX[sfx] = data
             if let buf = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(data.count)) {
