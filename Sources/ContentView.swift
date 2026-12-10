@@ -16,6 +16,7 @@ final class SaticonStudioModel: ObservableObject {
     var browser  = InUniverseBrowserModel()
     var audio    = BroadcastAudioEngine()
     var director = BroadcastDirectorEngine()
+    var sfx      = SaticonSFXEngine()
     private var cancellables = Set<AnyCancellable>()
 
     @Published var uniforms = SaticonUniforms()
@@ -121,8 +122,13 @@ final class SaticonStudioModel: ObservableObject {
         browser.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         audio.objectWillChange.sink    { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         director.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        sfx.objectWillChange.sink      { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         director.metalEngine = engine
         director.currentVoiceEnergy = { [weak self] in self?.audio.reactiveLevel ?? 0 }
+        director.onCardPresented = { [weak self] in self?.sfx.play(.directorCue) }
+        sfx.onBroadcastSFX = { [weak self] samples, gain in
+            self?.audio.enqueueBroadcastSFX(samples, gain: gain)
+        }
         audio.onProcessedSampleBuffer = { [weak self] sb in
             guard let self = self else { return }
             self.recorder.appendAudio(sampleBuffer: sb)
@@ -266,9 +272,11 @@ final class SaticonStudioModel: ObservableObject {
 
     func toggleRecording() {
         if recorder.isRecording {
+            sfx.play(.recStop)
             recorder.stopRecording()
             audio.releaseConsumer("rec")
         } else {
+            sfx.play(.recStart)
             if recorder.includeMicAudio {
                 audio.acquireConsumer("rec")
             }
@@ -282,6 +290,7 @@ final class SaticonStudioModel: ObservableObject {
 
     func toggleStreaming(openCastDrawerIfEmpty: () -> Void) {
         if youtube.isStreaming {
+            sfx.play(.recStop)
             youtube.stopStream()
             audio.releaseConsumer("stream")
             if recorder.autoRecordWithStream && recorder.isRecording {
@@ -291,6 +300,7 @@ final class SaticonStudioModel: ObservableObject {
         } else if youtube.streamKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             openCastDrawerIfEmpty()
         } else {
+            sfx.play(.recStart)
             if youtube.includeMicAudio {
                 audio.acquireConsumer("stream")
             }
@@ -488,6 +498,7 @@ struct ContentView: View {
             .statusBarHidden(isLandscape || isFullScreen)
             .onChange(of: isLandscape) { _, nowLandscape in
                 if lastIsLandscape != nil && lastIsLandscape != nowLandscape {
+                    studio.sfx.play(.rotatePrism)
                     rotationSweepPhase = -0.8
                     withAnimation(.easeInOut(duration: 0.48)) {
                         rotationSweepPhase = 1.85
@@ -597,6 +608,7 @@ struct ContentView: View {
 
     // MARK: - 2-Mode Spine Selection & Swipe Cycling (RIG <-> LIVE OS)
     private func toggleSpineMode() {
+        studio.sfx.play(.diamondTap)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             if spineMode == .rig {
                 spineMode = .live
@@ -620,6 +632,7 @@ struct ContentView: View {
 
         if hadOpen {
             // Phase 1: Stretch & spaghettify into the spinning Astrolabe singularity!
+            studio.sfx.play(.blackHoleCollapse)
             withAnimation(.easeIn(duration: 0.19)) {
                 portalScaleX = 1.26
                 portalScaleY = 0.03
@@ -633,6 +646,7 @@ struct ContentView: View {
                 let nowOpen = self.hasAnyBladeOpen
                 if nowOpen {
                     // Phase 2: Pre-position inside singularity & erupt outward!
+                    self.studio.sfx.play(.blackHoleExpand)
                     self.portalScaleX = 0.05
                     self.portalScaleY = 0.03
                     self.portalTwist = 14.0
@@ -656,6 +670,7 @@ struct ContentView: View {
             }
         } else {
             // Expanding fresh out of the spinning Astrolabe wheel!
+            studio.sfx.play(.blackHoleExpand)
             portalScaleX = 0.05
             portalScaleY = 0.03
             portalTwist = 14.0
@@ -752,6 +767,7 @@ struct ContentView: View {
                     self.openModule = nil
                     self.liveTab = .tube
                 } else {
+                    self.studio.sfx.play(.subBladeOpen)
                     self.liveTab = .cam
                     self.camSubOpen = true
                     if self.openModule == nil || self.openModule == .net {
@@ -787,6 +803,7 @@ struct ContentView: View {
     }
 
     private func inspectNote(_ note: FieldNote) {
+        studio.sfx.play(.diamondTap)
         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
             if showFieldGuide && activeFieldNote == note {
                 showFieldGuide = false
@@ -1133,7 +1150,10 @@ struct ContentView: View {
 
                     Spacer(minLength: 2)
 
-                    Button(action: { studio.audio.toggleMute() }) {
+                    Button(action: {
+                        studio.sfx.play(.muteToggle)
+                        studio.audio.toggleMute()
+                    }) {
                         Text(studio.audio.params.muted ? "MUTE" : "MIC")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon)
@@ -1141,7 +1161,10 @@ struct ContentView: View {
 
                     Spacer(minLength: 2)
 
-                    Button(action: { studio.cycleOpticalMode() }) {
+                    Button(action: {
+                        studio.sfx.play(.diamondTap)
+                        studio.cycleOpticalMode()
+                    }) {
                         Text(studio.opticalModeTag)
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(studio.opticalModeColor)
@@ -1309,7 +1332,10 @@ struct ContentView: View {
                     .frame(width: 22, height: 22)
             }
 
-            Button(action: { studio.audio.toggleMute() }) {
+            Button(action: {
+                studio.sfx.play(.muteToggle)
+                studio.audio.toggleMute()
+            }) {
                 Text(studio.audio.params.muted ? "MUTE" : "MIC")
                     .font(.system(size: 9, weight: .heavy, design: .monospaced))
                     .foregroundColor(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon)
@@ -1318,7 +1344,10 @@ struct ContentView: View {
                     .overlay(Rectangle().stroke(studio.audio.params.muted ? CyberTheme.tally : CyberTheme.celadon.opacity(0.30), lineWidth: 0.7))
             }
 
-            Button(action: { studio.cycleOpticalMode() }) {
+            Button(action: {
+                studio.sfx.play(.diamondTap)
+                studio.cycleOpticalMode()
+            }) {
                 Text(studio.opticalModeTag)
                     .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
                     .foregroundColor(studio.opticalModeColor)
@@ -1932,6 +1961,25 @@ struct ContentView: View {
             plasmaMeter("Dynamic De-Esser (6.5k)", value: $studio.audio.params.deEsserAmount, range: 0...1, pct: true, accent: CyberTheme.celadon, note: SaticonFieldGuide.audioDynamics)
             plasmaMeter("Lip-Sync Mic Delay", value: $studio.audio.params.syncDelayMs, range: 0...200, pct: false, signed: false, suffix: " ms", accent: CyberTheme.copper, note: SaticonFieldGuide.audioSyncDelay)
             archSwitch("Audio-Reactive Astrolabe", isOn: $studio.audio.params.reactiveAstrolabe, note: SaticonFieldGuide.catAudio)
+
+            // STAGE 5: 2002 TOKYO / ALTIMIT OPTICAL SOUND EFFECTS
+            sectionHeader("5 // 2002 OS SOUND EFFECTS")
+            archSwitch("UI & Portal Sound Effects", isOn: $studio.sfx.enabled, note: SaticonFieldGuide.catAudio)
+            archSwitch("Route SFX Into Stream & Rec", isOn: $studio.sfx.routeToStream, note: SaticonFieldGuide.catAudio)
+            if studio.sfx.enabled {
+                plasmaMeter("OS SFX Volume", value: $studio.sfx.volume, range: 0...1, pct: true, accent: CyberTheme.jade, note: SaticonFieldGuide.catAudio)
+                HStack(spacing: 5) {
+                    hairlineActionChip("TEST VORTEX", active: false, accent: CyberTheme.mint) {
+                        studio.sfx.play(.blackHoleCollapse)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                            studio.sfx.play(.blackHoleExpand)
+                        }
+                    }
+                    hairlineActionChip("TEST DIR CHIME", active: false, accent: CyberTheme.copperGlow) {
+                        studio.sfx.play(.directorCue)
+                    }
+                }
+            }
         }
         .onAppear {
             studio.audio.acquireConsumer("aud_blade")

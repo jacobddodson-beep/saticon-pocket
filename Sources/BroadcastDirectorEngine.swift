@@ -84,6 +84,9 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
     /// Live voice energy (0..1) from BroadcastAudioEngine for beat-synced transitions!
     var currentVoiceEnergy: () -> Float = { 0.0 }
 
+    /// Fires whenever a new visual dossier/molecule plate lands on beat (triggers delicate 2002 chime!)
+    var onCardPresented: (() -> Void)?
+
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -599,6 +602,7 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
             if history.count > 12 { history.removeLast() }
         }
         renderCardHTML(card)
+        onCardPresented?()
     }
 
     // MARK: - 2002 SATICON // 83 Viridian-Botanical Visual Stage Renderer

@@ -396,6 +396,27 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     private var vrdRingWrite: Int = 0
     private var vrdScratch = [Float](repeating: 0, count: 4096)
 
+    // Lock-free 4-voice OS SFX broadcast mixer bus (mixed post-voice-DSP & post-mute, pre-limiter!)
+    private struct ActiveSFXVoice {
+        var samples: [Float]
+        var index: Int
+        var gain: Float
+    }
+    private let sfxLock = NSLock()
+    private var activeSFXVoices: [ActiveSFXVoice] = []
+    private var sfxScratch = [Float](repeating: 0, count: 4096)
+
+    /// Enqueues a 48 kHz mono SFX waveform directly onto the broadcast stream & recording master bus!
+    func enqueueBroadcastSFX(_ samples: [Float], gain: Float) {
+        guard !samples.isEmpty, gain > 0.001 else { return }
+        sfxLock.lock()
+        if activeSFXVoices.count >= 4 {
+            activeSFXVoices.removeFirst()
+        }
+        activeSFXVoices.append(ActiveSFXVoice(samples: samples, index: 0, gain: gain))
+        sfxLock.unlock()
+    }
+
     // Pre-allocated scratch buffers (zero heap churn on audio thread!)
     private var monoScratch = [Float](repeating: 0, count: 4096)
     private var outInt16Scratch = [Int16](repeating: 0, count: 4096)
@@ -835,6 +856,35 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             vrdRingLock.unlock()
         }
 
+        // Pre-mix active 2002 OS SFX voices ONCE per audio buffer (zero per-sample locking!)
+        var hasActiveSFX = false
+        sfxLock.lock()
+        if !activeSFXVoices.isEmpty {
+            hasActiveSFX = true
+            if sfxScratch.count < numFrames {
+                sfxScratch = [Float](repeating: 0, count: numFrames)
+            }
+            for i in 0..<numFrames { sfxScratch[i] = 0 }
+            var vIdx = activeSFXVoices.count - 1
+            while vIdx >= 0 {
+                let total = activeSFXVoices[vIdx].samples.count
+                var pos = activeSFXVoices[vIdx].index
+                let g = activeSFXVoices[vIdx].gain
+                let nCopy = min(numFrames, max(0, total - pos))
+                for i in 0..<nCopy {
+                    sfxScratch[i] += activeSFXVoices[vIdx].samples[pos + i] * g
+                }
+                pos += nCopy
+                if pos >= total {
+                    activeSFXVoices.remove(at: vIdx)
+                } else {
+                    activeSFXVoices[vIdx].index = pos
+                }
+                vIdx -= 1
+            }
+        }
+        sfxLock.unlock()
+
         // 4. Stages 3-6 (Sample-by-Sample Zero-Latency Broadcast Strip):
         let gateThreshLin = pow(10.0, Double(p.gateThresholdDb) / 20.0)
         let gateActive = (p.gateThresholdDb > -64.0)
@@ -937,8 +987,20 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 mixed += Double(vrdScratch[i]) * vrdGain
             }
 
+            // Smooth 10ms click-free live MUTE ramp (only mutes voice/aux, NOT clean UI SFX!)
+            if muteRamp < muteTarget {
+                muteRamp = min(muteTarget, muteRamp + muteStep)
+            } else if muteRamp > muteTarget {
+                muteRamp = max(muteTarget, muteRamp - muteStep)
+            }
+            mixed *= muteRamp
+
+            if hasActiveSFX {
+                mixed += Double(sfxScratch[i])
+            }
+
             // Master -1.0 dBFS True-Peak Brick-Wall Safety Limiter (protects final combined bus!)
-            if !p.bypass || mixVRDAux {
+            if !p.bypass || mixVRDAux || hasActiveSFX {
                 let ceiling = 0.891
                 let axLim = abs(mixed)
                 if axLim * limGain > ceiling {
@@ -948,14 +1010,6 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 }
                 mixed *= limGain
             }
-
-            // Smooth 10ms click-free live MUTE ramp
-            if muteRamp < muteTarget {
-                muteRamp = min(muteTarget, muteRamp + muteStep)
-            } else if muteRamp > muteTarget {
-                muteRamp = max(muteTarget, muteRamp - muteStep)
-            }
-            mixed *= muteRamp
 
             let clamped = Float(max(-0.995, min(0.995, mixed)))
             outPeak = max(outPeak, abs(clamped))
