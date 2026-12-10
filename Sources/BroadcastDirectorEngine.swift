@@ -84,8 +84,13 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
     /// Live voice energy (0..1) from BroadcastAudioEngine for beat-synced transitions!
     var currentVoiceEnergy: () -> Float = { 0.0 }
 
-    /// Fires whenever a new visual dossier/molecule plate lands on beat (triggers delicate 2002 chime!)
+    /// Fires whenever a new visual dossier/molecule plate lands on beat (fallback bell trigger)
     var onCardPresented: (() -> Void)?
+
+    /// Optional UI black-hole portal transition hook: sucks the current DIR plate into the spinning
+    /// Astrolabe wheel (briefly revealing the Astrolabe + botanical background), commits the new HTML
+    /// cleanly at the singularity midpoint, and pumps the new plate back out!
+    var onTransitionPresentCard: ((_ commitVisual: @escaping () -> Void) -> Void)?
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -601,8 +606,14 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
             history.insert(card, at: 0)
             if history.count > 12 { history.removeLast() }
         }
-        renderCardHTML(card)
-        onCardPresented?()
+        if let transition = onTransitionPresentCard {
+            transition { [weak self] in
+                self?.renderCardHTML(card)
+            }
+        } else {
+            renderCardHTML(card)
+            onCardPresented?()
+        }
     }
 
     // MARK: - 2002 SATICON // 83 Viridian-Botanical Visual Stage Renderer
@@ -644,10 +655,10 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>
         *{box-sizing:border-box;margin:0;padding:0;}
-        @keyframes wipeIn{0%{opacity:0;transform:scaleY(0.08) scaleX(1.12);filter:brightness(1.8);}100%{opacity:1;transform:scaleY(1) scaleX(1);filter:brightness(1);}}
+        @keyframes fadeIn{0%{opacity:0.0;}100%{opacity:1;}}
         body{background:#051010;color:#f0faf5;font-family:-apple-system,sans-serif;height:100vh;display:flex;flex-direction:column;padding:10px;overflow:hidden;
           background-image:linear-gradient(rgba(114,242,188,0.055) 1px,transparent 1px),linear-gradient(90deg,rgba(114,242,188,0.055) 1px,transparent 1px);background-size:22px 22px;}
-        .wrap{flex:1;display:flex;flex-direction:column;border:1px solid rgba(240,178,92,0.55);background:rgba(6,20,20,0.82);padding:10px;animation:wipeIn 0.34s cubic-bezier(0.22,1,0.36,1);}
+        .wrap{flex:1;display:flex;flex-direction:column;border:1px solid rgba(240,178,92,0.55);background:rgba(6,20,20,0.82);padding:10px;animation:fadeIn 0.14s ease-out;}
         .kicker{font-family:ui-monospace,Menlo,monospace;font-size:9px;letter-spacing:1.4px;color:#ffd48e;font-weight:700;margin-bottom:3px;}
         .title{font-size:17px;font-weight:700;color:#f0faf5;letter-spacing:0.2px;margin-bottom:2px;line-height:1.15;}
         .sub{font-size:11px;color:#a8f8d8;margin-bottom:8px;line-height:1.3;}

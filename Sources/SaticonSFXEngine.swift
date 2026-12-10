@@ -33,8 +33,8 @@ enum SaticonSFX: CaseIterable {
 /// and simultaneously feeds BroadcastAudioEngine's master bus so YouTube viewers hear crisp digital OS SFX!
 final class SaticonSFXEngine: ObservableObject {
     @Published var enabled: Bool = true
-    @Published var volume: Float = 0.65            // 0..1 local & stream SFX gain
-    @Published var routeToStream: Bool = true      // Mix crystal-clear SFX directly into YouTube Live & Photos!
+    @Published var volume: Float = 0.58            // 0..1 local & stream SFX gain (clip-free bell headroom)
+    @Published var routeToStream: Bool = true      // Mix crystal-clear bells directly into YouTube Live & Photos!
 
     /// Direct broadcast bus callback: (mono48kFloatSamples, gain)
     var onBroadcastSFX: (([Float], Float) -> Void)?
@@ -84,13 +84,13 @@ final class SaticonSFXEngine: ObservableObject {
         guard let rawSamples = samplesBySFX[sfx], let buf = buffersBySFX[sfx] else { return }
         let finalGain = min(1.0, max(0.0, volume * gainScale))
 
-        // 1. Feed directly into YouTube Live & MasterRecorder broadcast audio bus (crystal clear!)
+        // 1. Feed directly into YouTube Live & MasterRecorder broadcast audio bus (clip-free headroom!)
         if routeToStream {
-            // Balanced studio broadcast SFX level right alongside your voice (protected by -1 dBFS limiter!)
-            onBroadcastSFX?(rawSamples, finalGain * 0.62)
+            // Balanced studio broadcast bell level alongside voice (protected by -1 dBFS limiter!)
+            onBroadcastSFX?(rawSamples, finalGain * 0.48)
         }
 
-        // 2. Polyphonic local iPhone playback (zero clipping, overlaps gracefully!)
+        // 2. Polyphonic local iPhone playback (generous headroom so overlapping bells never clip!)
         lock.lock()
         ensureEngineRunning()
         guard isEngineStarted, !players.isEmpty else {
@@ -99,7 +99,7 @@ final class SaticonSFXEngine: ObservableObject {
         }
         let player = players[nextVoice]
         nextVoice = (nextVoice + 1) % players.count
-        player.volume = finalGain * 0.72
+        player.volume = finalGain * 0.52
         player.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
         if !player.isPlaying {
             player.play()
@@ -178,83 +178,43 @@ final class SaticonSFXEngine: ObservableObject {
         return out
     }
 
-    /// 2. Gravitational Black-Hole Vortex Pull (stretching collapse INTO the spinning Astrolabe!)
+    /// 2. Pure Electronic Bell Vortex Collapse (descending glassy bell spiral — zero noise/whoosh!)
     private func synthBlackHoleCollapse() -> [Float] {
-        let dur = 0.24
+        let dur = 0.25
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
-        var phaseSub = 0.0
-        var phaseAir = 0.0
-        var rng: UInt64 = 0x5A71C083
-        var lpState = 0.0
-
+        var phase = 0.0
         for i in 0..<n {
             let t = Double(i) / sampleRate
-            let u = t / dur // 0 -> 1
-            // Smooth swell that pinches cleanly right at the singularity!
-            let env = sin(u * .pi) * pow(1.0 - u * 0.35, 0.7)
-
-            // Descending gravitational sub-tone (210 Hz -> 52 Hz)
-            let fSub = 210.0 * pow(0.25, u)
-            phaseSub += 2.0 * .pi * fSub / sampleRate
-            let sub = sin(phaseSub) * 0.34
-
-            // Glassy descending harmonic shimmer (1480 Hz -> 370 Hz)
-            let fAir = 1480.0 * pow(0.25, u)
-            phaseAir += 2.0 * .pi * fAir / sampleRate
-            let glass = sin(phaseAir + 0.4 * sin(phaseAir * 1.5)) * 0.14 * (1.0 - 0.5 * u)
-
-            // Filtered air-suck noise sweeping downward
-            rng = rng &* 6364136223846793005 &+ 1442695040888963407
-            let white = Double(Int64(bitPattern: rng) >> 33) / Double(1 << 30)
-            let cutoff = 0.24 * (1.0 - 0.82 * u) + 0.02
-            lpState += cutoff * (white - lpState)
-            let whoosh = lpState * 0.36
-
-            out[i] = Float((sub + glass + whoosh) * env)
+            let u = t / dur
+            let env = sin(min(1.0, t / 0.008) * .pi * 0.5) * exp(-t * 14.0) * (1.0 - 0.85 * u * u)
+            let f = 1480.0 * pow(0.32, u)
+            phase += 2.0 * .pi * f / sampleRate
+            let fm = 0.45 * sin(phase * 2.0) * exp(-t * 16.0)
+            out[i] = Float(sin(phase + fm) * env * 0.26)
         }
         return out
     }
 
-    /// 3. Luminous Crystalline Unfurl (re-expanding OUT OF the spinning Astrolabe wheel!)
+    /// 3. Pure Electronic Bell Re-Emerge Bloom (luminous DX7/ALTIMIT celadon triad — zero mist/noise!)
     private func synthBlackHoleExpand() -> [Float] {
-        let dur = 0.38
+        let dur = 0.52
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
-        var phaseRise = 0.0
-        var rng: UInt64 = 0x83C83019
-        var lpState = 0.0
-
-        // Lush 2002 Japanese crystal triad: E5 (659.25), B5 (987.77), F#6 (1479.98)
         let freqs = [659.25, 987.77, 1479.98]
         for i in 0..<n {
             let t = Double(i) / sampleRate
-            let u = t / dur
-            let att = min(1.0, t / 0.018)
-            let decay = exp(-t * 7.8)
-
-            // Upward singularity bloom (90 Hz -> 440 Hz fast spring lift)
-            let fRise = 90.0 + 350.0 * (1.0 - exp(-t * 14.0))
-            phaseRise += 2.0 * .pi * fRise / sampleRate
-            let lift = sin(phaseRise) * exp(-t * 14.0) * 0.22
-
             var chord = 0.0
             for (idx, f) in freqs.enumerated() {
-                let stagger = max(0.0, t - Double(idx) * 0.018)
+                let stagger = max(0.0, t - Double(idx) * 0.024)
                 if stagger > 0 {
-                    let cEnv = min(1.0, stagger / 0.008) * exp(-stagger * (7.5 + Double(idx) * 2.0))
-                    chord += sin(2.0 * .pi * f * stagger) * cEnv * (0.16 / (1.0 + Double(idx) * 0.25))
+                    let att = 0.5 - 0.5 * cos(.pi * min(1.0, stagger / 0.010))
+                    let cEnv = att * exp(-stagger * (6.0 + Double(idx) * 1.4))
+                    let fm = 0.35 * sin(2.0 * .pi * f * 2.0 * stagger) * exp(-stagger * 15.0)
+                    chord += sin(2.0 * .pi * f * stagger + fm) * cEnv * (0.14 / (1.0 + Double(idx) * 0.22))
                 }
             }
-
-            // Soft upward misty air shimmer
-            rng = rng &* 6364136223846793005 &+ 1442695040888963407
-            let white = Double(Int64(bitPattern: rng) >> 33) / Double(1 << 30)
-            let cutoff = 0.04 + 0.26 * min(1.0, u * 1.4)
-            lpState += cutoff * (white - lpState)
-            let mist = lpState * att * exp(-t * 11.0) * 0.22
-
-            out[i] = Float((lift + chord + mist) * (0.35 + 0.65 * decay))
+            out[i] = Float(chord)
         }
         return out
     }

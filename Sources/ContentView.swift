@@ -508,6 +508,19 @@ struct ContentView: View {
             }
             .onAppear {
                 lastIsLandscape = isLandscape
+                studio.director.onTransitionPresentCard = { commitVisual in
+                    let isDirVisible = (self.spineMode == .live && self.liveTab == .dir && !self.showFieldGuide)
+                    if isDirVisible {
+                        self.performBlackHoleTabSwitch(expandSFX: .directorCue, holdAtSingularity: 0.16) {
+                            commitVisual()
+                        }
+                    } else {
+                        commitVisual()
+                        if self.studio.director.isListening {
+                            self.studio.sfx.play(.directorCue, gainScale: 0.72)
+                        }
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -624,8 +637,13 @@ struct ContentView: View {
     }
 
     /// Collapses the outgoing tab window into the spinning right-hand Astrolabe wheel like a stretching
-    /// gravitational black hole, swaps tab content at the singularity, and re-expands smoothly back out!
-    private func performBlackHoleTabSwitch(_ applyChange: @escaping () -> Void) {
+    /// gravitational black hole, swaps tab or Director content at the singularity (optionally pausing a
+    /// brief beat so the spinning Astrolabe & drifting foliage shine through!), and pumps smoothly back out!
+    private func performBlackHoleTabSwitch(
+        expandSFX: SaticonSFX = .blackHoleExpand,
+        holdAtSingularity: Double = 0.0,
+        _ applyChange: @escaping () -> Void
+    ) {
         portalToken += 1
         let myToken = portalToken
         let hadOpen = hasAnyBladeOpen
@@ -645,18 +663,22 @@ struct ContentView: View {
                 applyChange()
                 let nowOpen = self.hasAnyBladeOpen
                 if nowOpen {
-                    // Phase 2: Pre-position inside singularity & erupt outward!
-                    self.studio.sfx.play(.blackHoleExpand)
-                    self.portalScaleX = 0.05
-                    self.portalScaleY = 0.03
-                    self.portalTwist = 14.0
-                    self.portalOpacity = 0.0
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
-                        self.portalScaleX = 1.0
-                        self.portalScaleY = 1.0
-                        self.portalTwist = 0.0
-                        self.portalOpacity = 1.0
-                        self.vortexBoost = 0.0
+                    // Optional brief open-background breath right at the singularity before pumping back out!
+                    DispatchQueue.main.asyncAfter(deadline: .now() + holdAtSingularity) {
+                        guard self.portalToken == myToken else { return }
+                        // Phase 2: Pre-position inside singularity & erupt outward!
+                        self.studio.sfx.play(expandSFX)
+                        self.portalScaleX = 0.05
+                        self.portalScaleY = 0.03
+                        self.portalTwist = 14.0
+                        self.portalOpacity = 0.0
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                            self.portalScaleX = 1.0
+                            self.portalScaleY = 1.0
+                            self.portalTwist = 0.0
+                            self.portalOpacity = 1.0
+                            self.vortexBoost = 0.0
+                        }
                     }
                 } else {
                     self.portalScaleX = 1.0
@@ -670,7 +692,7 @@ struct ContentView: View {
             }
         } else {
             // Expanding fresh out of the spinning Astrolabe wheel!
-            studio.sfx.play(.blackHoleExpand)
+            studio.sfx.play(expandSFX)
             portalScaleX = 0.05
             portalScaleY = 0.03
             portalTwist = 14.0
@@ -703,7 +725,8 @@ struct ContentView: View {
     }
 
     private func selectLiveTab(_ tab: LiveDeskTab) {
-        performBlackHoleTabSwitch {
+        let useSubBell = (tab == .cam && !camSubOpen)
+        performBlackHoleTabSwitch(expandSFX: useSubBell ? .subBladeOpen : .blackHoleExpand) {
             switch tab {
             case .tube:
                 self.liveTab = .tube
@@ -767,7 +790,6 @@ struct ContentView: View {
                     self.openModule = nil
                     self.liveTab = .tube
                 } else {
-                    self.studio.sfx.play(.subBladeOpen)
                     self.liveTab = .cam
                     self.camSubOpen = true
                     if self.openModule == nil || self.openModule == .net {
@@ -1257,27 +1279,33 @@ struct ContentView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            // 5. Active Chamfered Frosted Blade OR Serene Botanical Resting Deck
-            if hasAnyBladeOpen {
-                activeBladeView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 16)
-                    .transition(.opacity)
-                    .gesture(
-                        DragGesture(minimumDistance: 36)
-                            .onEnded { val in
-                                if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
-                                    if val.translation.width < -36 { stepSpine(delta: 1) }
-                                    else if val.translation.width > 36 { stepSpine(delta: -1) }
-                                }
-                            }
-                    )
-            } else {
+            // 5. Active Chamfered Frosted Blade OR Serene Botanical Resting Deck (Black-Hole Portal!)
+            ZStack {
                 portraitRestingConservatoryDeck
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 16)
+                    .opacity(hasAnyBladeOpen ? (0.12 + 0.88 * Double(vortexBoost)) : 1.0)
+                    .scaleEffect(1.0 + vortexBoost * 0.05)
+
+                if hasAnyBladeOpen {
+                    activeBladeView
+                        .scaleEffect(x: portalScaleX, y: portalScaleY, anchor: .center)
+                        .rotationEffect(.degrees(portalTwist))
+                        .opacity(portalOpacity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 16)
+                        .gesture(
+                            DragGesture(minimumDistance: 36)
+                                .onEnded { val in
+                                    if abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                                        if val.translation.width < -36 { stepSpine(delta: 1) }
+                                        else if val.translation.width > 36 { stepSpine(delta: -1) }
+                                    }
+                                }
+                        )
+                }
             }
         }
     }
