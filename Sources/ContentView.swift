@@ -136,6 +136,10 @@ final class SaticonStudioModel: ObservableObject {
         sfx.onBroadcastSFX = { [weak self] samples, gain in
             self?.audio.enqueueBroadcastSFX(samples, gain: gain)
         }
+        sfx.isMicActive = { [weak self] in
+            guard let self = self else { return false }
+            return self.audio.isRunning || self.youtube.isStreaming || self.recorder.isRecording
+        }
         audio.onProcessedSampleBuffer = { [weak self] sb in
             guard let self = self else { return }
             self.recorder.appendAudio(sampleBuffer: sb)
@@ -2108,6 +2112,10 @@ struct ContentView: View {
 
             // STAGE 5: 2002 TOKYO / ALTIMIT OPTICAL SOUND EFFECTS
             sectionHeader("5 // 2002 OS SOUND EFFECTS")
+            Text(studio.sfx.statusSummary)
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .foregroundColor(CyberTheme.celadon)
+                .lineLimit(1)
             archSwitch("UI & Portal Sound Effects", isOn: $studio.sfx.enabled, note: SaticonFieldGuide.catAudio)
             archSwitch("Route SFX Into Stream & Rec", isOn: $studio.sfx.routeToStream, note: SaticonFieldGuide.catAudio)
             if studio.sfx.enabled {

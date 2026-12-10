@@ -1,17 +1,17 @@
 import AVFoundation
 import Foundation
 
-/// Bespoke 2002 Tokyo / ALTIMIT OS × 1983 Optical Broadcast Sound Effects.
+/// Bespoke 2002 Tokyo / ALTIMIT OS × 1983 Optical Broadcast Sound Effects (Pure Electronic Bells).
 enum SaticonSFX: CaseIterable {
-    case diamondTap        // Crisp glassy ALTIMIT spine diamond chime
-    case blackHoleCollapse // Gravitational vortex pull into spinning Astrolabe
-    case blackHoleExpand   // Crystalline celadon unfurl erupting out of Astrolabe
-    case subBladeOpen      // Delicate brass/glass double-relay fan-out (◇ CAM)
-    case directorCue       // Dreamy NHK/ALTIMIT 4-note shimmer when DIR drops a visual plate
-    case recStart          // 1983 broadcast relay click + warm double-tone tally confirm
-    case recStop           // Warm descending tape-stop relay latch
-    case muteToggle        // Subtle tactile broadcast desk switch click
-    case rotatePrism       // Ethereal glass prism whoosh on screen orientation change
+    case diamondTap        // Crisp glassy ALTIMIT spine diamond bell
+    case blackHoleCollapse // Descending glassy bell vortex pull into spinning Astrolabe
+    case blackHoleExpand   // Luminous DX7/ALTIMIT celadon triad bloom out of Astrolabe
+    case subBladeOpen      // Delicate brass/glass double-bell fan-out (◇ CAM)
+    case directorCue       // Dreamy NHK/ALTIMIT 4-note electronic wind-bell shimmer
+    case recStart          // Warm double-bell broadcast tally confirm
+    case recStop           // Gentle descending two-bell latch
+    case muteToggle        // Subtle muted electronic bell tap
+    case rotatePrism       // Crystalline rising bell chord on screen orientation change
 
     var wavBaseName: String {
         switch self {
@@ -28,157 +28,259 @@ enum SaticonSFX: CaseIterable {
     }
 }
 
-/// Pure 48 kHz procedural synthesizer & 4-voice polyphonic SFX player.
-/// Pre-bakes all 9 bespoke optical/botanical sound waveforms into memory at launch (< 10ms, ~200 KB)
-/// and simultaneously feeds BroadcastAudioEngine's master bus so YouTube viewers hear crisp digital OS SFX!
-final class SaticonSFXEngine: ObservableObject {
+/// Bulletproof 48 kHz Pure Electronic Bell SFX Engine.
+/// Uses an in-memory RAM-cached `AVAudioPlayer` polyphonic pool for local iPhone playback
+/// (zero `AVAudioEngine` graph/sample-rate failures, immune to route changes & silent switch!)
+/// while simultaneously feeding exact 48 kHz PCM into `BroadcastAudioEngine` for YouTube Live & Photos!
+final class SaticonSFXEngine: NSObject, ObservableObject {
     @Published var enabled: Bool = true
-    @Published var volume: Float = 0.58            // 0..1 local & stream SFX gain (clip-free bell headroom)
+    @Published var volume: Float = 0.80            // 0..1 local & stream bell gain (-7.5 dBFS WAV headroom = zero clip!)
     @Published var routeToStream: Bool = true      // Mix crystal-clear bells directly into YouTube Live & Photos!
+    @Published var statusSummary: String = "INITIALIZING BELLS…"
 
     /// Direct broadcast bus callback: (mono48kFloatSamples, gain)
     var onBroadcastSFX: (([Float], Float) -> Void)?
 
+    /// Queries whether microphone capture / recording / streaming is currently active so we never disrupt mic input!
+    var isMicActive: () -> Bool = { false }
+
     private let sampleRate: Double = 48000.0
     private var samplesBySFX: [SaticonSFX: [Float]] = [:]
-    private var buffersBySFX: [SaticonSFX: AVAudioPCMBuffer] = [:]
+    private var wavDataBySFX: [SaticonSFX: Data] = [:]
 
-    private let engine = AVAudioEngine()
-    private var players: [AVAudioPlayerNode] = []
-    private var nextVoice: Int = 0
-    private var isEngineStarted: Bool = false
+    // 6-voice strongly-held AVAudioPlayer ring so overlapping bell tails play out smoothly without ARC cutoff!
+    private var activePlayers: [AVAudioPlayer] = []
+    private let maxPolyphony = 6
     private let lock = NSLock()
-    private let pcmFormat: AVAudioFormat
+    private var loadedWavCount = 0
 
-    init() {
-        self.pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000.0, channels: 1, interleaved: false)!
+    override init() {
+        super.init()
         bakeAllWaveforms()
-        setupAudioEngine()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteOrInterruption),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteOrInterruption),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
     }
 
-    private func setupAudioEngine() {
-        for _ in 0..<4 {
-            let p = AVAudioPlayerNode()
-            engine.attach(p)
-            engine.connect(p, to: engine.mainMixerNode, format: pcmFormat)
-            players.append(p)
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleAudioRouteOrInterruption() {
+        refreshStatus()
+    }
+
+    private func refreshStatus(errorNote: String? = nil) {
+        let sess = AVAudioSession.sharedInstance()
+        let outPort = sess.currentRoute.outputs.first?.portName ?? "SPEAKER"
+        let msg: String
+        if let err = errorNote {
+            msg = "SFX ERR: \(err)"
+        } else {
+            msg = "\(loadedWavCount)/\(SaticonSFX.allCases.count) BELLS READY • \(outPort.uppercased())"
         }
-        engine.prepare()
+        DispatchQueue.main.async {
+            self.statusSummary = msg
+        }
     }
 
-    private func ensureEngineRunning() {
-        guard !isEngineStarted else { return }
+    /// Ensures iOS audio session always routes local SFX cleanly to the main loudspeaker (or headphones/BT),
+    /// NEVER stuck on the quiet top earpiece and NEVER killed by AVAudioEngine config changes!
+    private func configureAudioSessionForSFX() {
+        let sess = AVAudioSession.sharedInstance()
+        let micOn = isMicActive()
         do {
-            let sess = AVAudioSession.sharedInstance()
-            try sess.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            try sess.setActive(true)
-            try engine.start()
-            isEngineStarted = true
+            if micOn {
+                if sess.category != .playAndRecord || sess.mode != .default {
+                    try sess.setCategory(
+                        .playAndRecord,
+                        mode: .default,
+                        options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
+                    )
+                }
+                try sess.setActive(true)
+                // Only force bottom loudspeaker when no external headphones / Bluetooth / USB DAC output is plugged in
+                let hasExternalOut = sess.currentRoute.outputs.contains { port in
+                    port.portType != .builtInReceiver && port.portType != .builtInSpeaker
+                }
+                if !hasExternalOut {
+                    try? sess.overrideOutputAudioPort(.speaker)
+                }
+            } else {
+                // Pure .playback ignores the iPhone silent/mute switch and plays full stereo through main speakers!
+                if sess.category != .playback {
+                    try sess.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                }
+                try sess.setActive(true)
+            }
         } catch {
-            // Silently ignore if audio session is busy; never crash UI!
+            refreshStatus(errorNote: error.localizedDescription)
         }
     }
 
     func play(_ sfx: SaticonSFX, gainScale: Float = 1.0) {
         guard enabled, volume > 0.01 else { return }
-        guard let rawSamples = samplesBySFX[sfx], let buf = buffersBySFX[sfx] else { return }
+        guard let rawSamples = samplesBySFX[sfx], let wavData = wavDataBySFX[sfx] else { return }
         let finalGain = min(1.0, max(0.0, volume * gainScale))
 
-        // 1. Feed directly into YouTube Live & MasterRecorder broadcast audio bus (clip-free headroom!)
+        // 1. Feed directly into YouTube Live & MasterRecorder 48 kHz broadcast bus (protected by -1 dBFS limiter!)
         if routeToStream {
-            // Balanced studio broadcast bell level alongside voice (protected by -1 dBFS limiter!)
-            onBroadcastSFX?(rawSamples, finalGain * 0.48)
+            onBroadcastSFX?(rawSamples, finalGain * 0.72)
         }
 
-        // 2. Polyphonic local iPhone playback (generous headroom so overlapping bells never clip!)
+        // 2. Rock-solid polyphonic local iPhone playback via RAM-cached AVAudioPlayer!
         lock.lock()
-        ensureEngineRunning()
-        guard isEngineStarted, !players.isEmpty else {
-            lock.unlock()
-            return
+        configureAudioSessionForSFX()
+        // Prune finished players first
+        activePlayers.removeAll { !$0.isPlaying }
+        if activePlayers.count >= maxPolyphony {
+            let oldest = activePlayers.removeFirst()
+            oldest.stop()
         }
-        let player = players[nextVoice]
-        nextVoice = (nextVoice + 1) % players.count
-        player.volume = finalGain * 0.52
-        player.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
-        if !player.isPlaying {
-            player.play()
-        }
-        lock.unlock()
-    }
-
-    // =========================================================================
-    // PROCEDURAL 48 kHz 2002 TOKYO / ALTIMIT / OPTICAL BROADCAST SOUND DESIGN
-    // =========================================================================
-    private func loadBundledWAV(_ name: String) -> [Float]? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
-              let file = try? AVAudioFile(forReading: url) else { return nil }
-        let frames = AVAudioFrameCount(file.length)
-        guard frames > 0,
-              let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: file.fileFormat.sampleRate, channels: file.fileFormat.channelCount, interleaved: false),
-              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { return nil }
         do {
-            try file.read(into: buf)
-        } catch {
-            return nil
-        }
-        guard let ch0 = buf.floatChannelData?[0] else { return nil }
-        let count = Int(buf.frameLength)
-        return Array(UnsafeBufferPointer(start: ch0, count: count))
-    }
-
-    private func bakeAllWaveforms() {
-        for sfx in SaticonSFX.allCases {
-            let data: [Float]
-            if let wav = loadBundledWAV(sfx.wavBaseName) {
-                data = wav
+            let player = try AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue)
+            // WAVs are already studio-mastered at -7.5 dBFS peak so 0.92 is crisp, clear, and mathematically clip-free!
+            player.volume = min(1.0, finalGain * 0.92)
+            player.prepareToPlay()
+            if player.play() {
+                activePlayers.append(player)
+                lock.unlock()
+                refreshStatus()
             } else {
-                switch sfx {
-                case .diamondTap:        data = synthDiamondTap()
-                case .blackHoleCollapse: data = synthBlackHoleCollapse()
-                case .blackHoleExpand:   data = synthBlackHoleExpand()
-                case .subBladeOpen:      data = synthSubBladeOpen()
-                case .directorCue:       data = synthDirectorCue()
-                case .recStart:          data = synthRecStart()
-                case .recStop:           data = synthRecStop()
-                case .muteToggle:        data = synthMuteToggle()
-                case .rotatePrism:       data = synthRotatePrism()
-                }
+                lock.unlock()
+                refreshStatus(errorNote: "PLAY RETURNED FALSE")
             }
-            samplesBySFX[sfx] = data
-            if let buf = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(data.count)) {
-                buf.frameLength = AVAudioFrameCount(data.count)
-                if let ch = buf.floatChannelData?[0] {
-                    data.withUnsafeBufferPointer { src in
-                        if let base = src.baseAddress {
-                            ch.update(from: base, count: data.count)
-                        }
-                    }
-                }
-                buffersBySFX[sfx] = buf
-            }
+        } catch {
+            lock.unlock()
+            refreshStatus(errorNote: error.localizedDescription)
         }
     }
 
-    /// 1. Crisp glassy 2002 ALTIMIT diamond click-chime (E6 crystal pluck + soft harmonic ping)
-    private func synthDiamondTap() -> [Float] {
-        let dur = 0.11
-        let n = Int(dur * sampleRate)
-        var out = [Float](repeating: 0, count: n)
-        for i in 0..<n {
-            let t = Double(i) / sampleRate
-            let att = min(1.0, t / 0.0025)
-            let env1 = att * exp(-t * 42.0)
-            let env2 = att * exp(-t * 95.0)
-            let fm = 0.55 * sin(2.0 * .pi * 2637.0 * t) * exp(-t * 60.0)
-            let body = sin(2.0 * .pi * 1318.5 * t + fm) * env1 * 0.42
-            let ping = sin(2.0 * .pi * 3951.0 * t) * env2 * 0.14
-            out[i] = Float(body + ping)
+    // =========================================================================
+    // ZERO-FAIL PURE SWIFT RIFF WAV LOADER & ENCODER + PURE BELL FALLBACKS
+    // =========================================================================
+    private func loadBundledWAVDataAndSamples(_ name: String) -> (Data, [Float])? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
+              let data = try? Data(contentsOf: url),
+              data.count > 44 else { return nil }
+
+        // Parse 16-bit PCM mono WAV data chunk directly into [-1, 1] Float samples for BroadcastAudioEngine!
+        var offset = 12
+        var samples: [Float] = []
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let total = bytes.count
+            while offset + 8 <= total {
+                let c0 = bytes[offset], c1 = bytes[offset + 1], c2 = bytes[offset + 2], c3 = bytes[offset + 3]
+                let chunkSize = Int(UInt32(bytes[offset + 4])
+                    | (UInt32(bytes[offset + 5]) << 8)
+                    | (UInt32(bytes[offset + 6]) << 16)
+                    | (UInt32(bytes[offset + 7]) << 24))
+                let payloadStart = offset + 8
+                let payloadEnd = min(total, payloadStart + chunkSize)
+                if c0 == 0x64 && c1 == 0x61 && c2 == 0x74 && c3 == 0x61 { // "data"
+                    let sampleCount = (payloadEnd - payloadStart) / 2
+                    samples.reserveCapacity(sampleCount)
+                    var p = payloadStart
+                    while p + 1 < payloadEnd {
+                        let lo = UInt16(bytes[p])
+                        let hi = UInt16(bytes[p + 1]) << 8
+                        let s16 = Int16(bitPattern: lo | hi)
+                        samples.append(Float(s16) / 32768.0)
+                        p += 2
+                    }
+                    break
+                }
+                offset = payloadStart + chunkSize + (chunkSize & 1)
+            }
+        }
+        guard !samples.isEmpty else { return nil }
+        return (data, samples)
+    }
+
+    private func encodeMono48kWAV(_ samples: [Float]) -> Data {
+        let dataBytes = samples.count * 2
+        var out = Data(capacity: 44 + dataBytes)
+        func appendU32(_ v: UInt32) {
+            var le = v.littleEndian
+            out.append(UnsafeBufferPointer(start: &le, count: 1))
+        }
+        func appendU16(_ v: UInt16) {
+            var le = v.littleEndian
+            out.append(UnsafeBufferPointer(start: &le, count: 1))
+        }
+        out.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        appendU32(UInt32(36 + dataBytes))
+        out.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        out.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt 
+        appendU32(16)
+        appendU16(1)       // PCM
+        appendU16(1)       // Mono
+        appendU32(48000)   // Sample rate
+        appendU32(96000)   // Byte rate
+        appendU16(2)       // Block align
+        appendU16(16)      // Bits per sample
+        out.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        appendU32(UInt32(dataBytes))
+        for s in samples {
+            let clamped = max(-0.98, min(0.98, s))
+            var i16 = Int16(clamped * 32767.0).littleEndian
+            out.append(UnsafeBufferPointer(start: &i16, count: 1))
         }
         return out
     }
 
-    /// 2. Pure Electronic Bell Vortex Collapse (descending glassy bell spiral — zero noise/whoosh!)
+    private func bakeAllWaveforms() {
+        loadedWavCount = 0
+        for sfx in SaticonSFX.allCases {
+            if let (wavData, pcm) = loadBundledWAVDataAndSamples(sfx.wavBaseName) {
+                wavDataBySFX[sfx] = wavData
+                samplesBySFX[sfx] = pcm
+                loadedWavCount += 1
+            } else {
+                let pcm: [Float]
+                switch sfx {
+                case .diamondTap:        pcm = synthDiamondTap()
+                case .blackHoleCollapse: pcm = synthBlackHoleCollapse()
+                case .blackHoleExpand:   pcm = synthBlackHoleExpand()
+                case .subBladeOpen:      pcm = synthSubBladeOpen()
+                case .directorCue:       pcm = synthDirectorCue()
+                case .recStart:          pcm = synthRecStart()
+                case .recStop:           pcm = synthRecStop()
+                case .muteToggle:        pcm = synthMuteToggle()
+                case .rotatePrism:       pcm = synthRotatePrism()
+                }
+                samplesBySFX[sfx] = pcm
+                wavDataBySFX[sfx] = encodeMono48kWAV(pcm)
+            }
+        }
+        refreshStatus()
+    }
+
+    // Pure electronic bell fallbacks (zero air/noise/harsh clicks)
+    private func synthDiamondTap() -> [Float] {
+        let dur = 0.22
+        let n = Int(dur * sampleRate)
+        var out = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let t = Double(i) / sampleRate
+            let att = 0.5 - 0.5 * cos(.pi * min(1.0, t / 0.004))
+            let env = att * exp(-t * 16.0)
+            let fm = 0.45 * sin(2.0 * .pi * 2637.0 * t) * exp(-t * 28.0)
+            out[i] = Float(sin(2.0 * .pi * 1318.5 * t + fm) * env * 0.36)
+        }
+        return out
+    }
+
     private func synthBlackHoleCollapse() -> [Float] {
         let dur = 0.25
         let n = Int(dur * sampleRate)
@@ -187,18 +289,17 @@ final class SaticonSFXEngine: ObservableObject {
         for i in 0..<n {
             let t = Double(i) / sampleRate
             let u = t / dur
-            let env = sin(min(1.0, t / 0.008) * .pi * 0.5) * exp(-t * 14.0) * (1.0 - 0.85 * u * u)
+            let env = sin(min(1.0, t / 0.008) * .pi * 0.5) * exp(-t * 12.0) * (1.0 - 0.85 * u * u)
             let f = 1480.0 * pow(0.32, u)
             phase += 2.0 * .pi * f / sampleRate
             let fm = 0.45 * sin(phase * 2.0) * exp(-t * 16.0)
-            out[i] = Float(sin(phase + fm) * env * 0.26)
+            out[i] = Float(sin(phase + fm) * env * 0.36)
         }
         return out
     }
 
-    /// 3. Pure Electronic Bell Re-Emerge Bloom (luminous DX7/ALTIMIT celadon triad — zero mist/noise!)
     private func synthBlackHoleExpand() -> [Float] {
-        let dur = 0.52
+        let dur = 0.60
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
         let freqs = [659.25, 987.77, 1479.98]
@@ -209,9 +310,9 @@ final class SaticonSFXEngine: ObservableObject {
                 let stagger = max(0.0, t - Double(idx) * 0.024)
                 if stagger > 0 {
                     let att = 0.5 - 0.5 * cos(.pi * min(1.0, stagger / 0.010))
-                    let cEnv = att * exp(-stagger * (6.0 + Double(idx) * 1.4))
+                    let cEnv = att * exp(-stagger * (5.5 + Double(idx) * 1.2))
                     let fm = 0.35 * sin(2.0 * .pi * f * 2.0 * stagger) * exp(-stagger * 15.0)
-                    chord += sin(2.0 * .pi * f * stagger + fm) * cEnv * (0.14 / (1.0 + Double(idx) * 0.22))
+                    chord += sin(2.0 * .pi * f * stagger + fm) * cEnv * (0.18 / (1.0 + Double(idx) * 0.22))
                 }
             }
             out[i] = Float(chord)
@@ -219,32 +320,27 @@ final class SaticonSFXEngine: ObservableObject {
         return out
     }
 
-    /// 4. Backstage ◇ CAM Double-Relay Fan-Out (warm copper/optical two-step chime)
     private func synthSubBladeOpen() -> [Float] {
-        let dur = 0.20
+        let dur = 0.30
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
         for i in 0..<n {
             let t = Double(i) / sampleRate
             var s = 0.0
-            // Note 1: A5 (880 Hz)
-            s += sin(2.0 * .pi * 880.0 * t) * min(1.0, t / 0.003) * exp(-t * 28.0) * 0.30
-            // Note 2: E6 (1318.5 Hz) 48ms later
-            let t2 = t - 0.048
+            s += sin(2.0 * .pi * 880.0 * t) * (0.5 - 0.5 * cos(.pi * min(1.0, t / 0.005))) * exp(-t * 14.0) * 0.28
+            let t2 = t - 0.055
             if t2 > 0 {
-                s += sin(2.0 * .pi * 1318.5 * t2) * min(1.0, t2 / 0.003) * exp(-t2 * 24.0) * 0.28
+                s += sin(2.0 * .pi * 1318.5 * t2) * (0.5 - 0.5 * cos(.pi * min(1.0, t2 / 0.005))) * exp(-t2 * 12.0) * 0.26
             }
             out[i] = Float(s)
         }
         return out
     }
 
-    /// 5. Dreamy 2002 NHK / ALTIMIT Visual Plate Arrival Shimmer (DIR drops a molecule/photo!)
     private func synthDirectorCue() -> [Float] {
-        let dur = 0.52
+        let dur = 0.62
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
-        // Airy Japanese sus2 pentatonic arpeggio: D5 (587.3), A5 (880.0), E6 (1318.5)
         let notes: [(Double, Double)] = [(0.0, 587.33), (0.055, 880.0), (0.115, 1318.51)]
         for i in 0..<n {
             let t = Double(i) / sampleRate
@@ -252,7 +348,8 @@ final class SaticonSFXEngine: ObservableObject {
             for (idx, (start, freq)) in notes.enumerated() {
                 let dt = t - start
                 if dt > 0 {
-                    let env = min(1.0, dt / 0.010) * exp(-dt * 6.8)
+                    let att = 0.5 - 0.5 * cos(.pi * min(1.0, dt / 0.010))
+                    let env = att * exp(-dt * 6.0)
                     let bell = sin(2.0 * .pi * freq * dt + 0.3 * sin(2.0 * .pi * freq * 2.0 * dt) * exp(-dt * 18.0))
                     s += bell * env * (0.20 - Double(idx) * 0.03)
                 }
@@ -262,78 +359,68 @@ final class SaticonSFXEngine: ObservableObject {
         return out
     }
 
-    /// 6. 1983 Broadcast Mechanical Relay Click + Warm Double-Tone Tally Confirm
     private func synthRecStart() -> [Float] {
-        let dur = 0.28
-        let n = Int(dur * sampleRate)
-        var out = [Float](repeating: 0, count: n)
-        for i in 0..<n {
-            let t = Double(i) / sampleRate
-            // Crisp 6ms mechanical relay tick at t=0
-            let click = sin(2.0 * .pi * 240.0 * t) * exp(-t * 320.0) * 0.45
-            // Warm tube double-tone (440 Hz -> 659.25 Hz)
-            let t1 = t - 0.012
-            var tone = 0.0
-            if t1 > 0 && t1 < 0.095 {
-                tone += sin(2.0 * .pi * 440.0 * t1) * min(1.0, t1 / 0.005) * exp(-t1 * 18.0) * 0.28
-            }
-            let t2 = t - 0.092
-            if t2 > 0 {
-                tone += sin(2.0 * .pi * 659.25 * t2) * min(1.0, t2 / 0.005) * exp(-t2 * 14.0) * 0.30
-            }
-            out[i] = Float(click + tone)
-        }
-        return out
-    }
-
-    /// 7. Warm Descending Tape-Stop Relay Latch
-    private func synthRecStop() -> [Float] {
-        let dur = 0.26
+        let dur = 0.38
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
         for i in 0..<n {
             let t = Double(i) / sampleRate
             var s = 0.0
-            if t < 0.09 {
-                s += sin(2.0 * .pi * 659.25 * t) * min(1.0, t / 0.005) * exp(-t * 18.0) * 0.25
-            }
-            let t2 = t - 0.082
+            s += sin(2.0 * .pi * 587.33 * t) * (0.5 - 0.5 * cos(.pi * min(1.0, t / 0.006))) * exp(-t * 14.0) * 0.28
+            let t2 = t - 0.085
             if t2 > 0 {
-                s += sin(2.0 * .pi * 440.0 * t2) * min(1.0, t2 / 0.005) * exp(-t2 * 15.0) * 0.28
-                s += sin(2.0 * .pi * 180.0 * t2) * exp(-t2 * 260.0) * 0.32
+                s += sin(2.0 * .pi * 880.0 * t2) * (0.5 - 0.5 * cos(.pi * min(1.0, t2 / 0.006))) * exp(-t2 * 11.0) * 0.30
             }
             out[i] = Float(s)
         }
         return out
     }
 
-    /// 8. Subtle Tactile Broadcast Desk Mute Switch Thud
-    private func synthMuteToggle() -> [Float] {
-        let dur = 0.055
+    private func synthRecStop() -> [Float] {
+        let dur = 0.36
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
         for i in 0..<n {
             let t = Double(i) / sampleRate
-            let thud = sin(2.0 * .pi * 310.0 * t) * exp(-t * 120.0) * 0.38
-            let tick = sin(2.0 * .pi * 1680.0 * t) * exp(-t * 240.0) * 0.14
-            out[i] = Float(thud + tick)
+            var s = 0.0
+            s += sin(2.0 * .pi * 880.0 * t) * (0.5 - 0.5 * cos(.pi * min(1.0, t / 0.006))) * exp(-t * 15.0) * 0.26
+            let t2 = t - 0.085
+            if t2 > 0 {
+                s += sin(2.0 * .pi * 587.33 * t2) * (0.5 - 0.5 * cos(.pi * min(1.0, t2 / 0.006))) * exp(-t2 * 12.0) * 0.28
+            }
+            out[i] = Float(s)
         }
         return out
     }
 
-    /// 9. Ethereal Glass Prism Whoosh on Orientation Sweep
-    private func synthRotatePrism() -> [Float] {
-        let dur = 0.30
+    private func synthMuteToggle() -> [Float] {
+        let dur = 0.16
         let n = Int(dur * sampleRate)
         var out = [Float](repeating: 0, count: n)
-        var phase = 0.0
         for i in 0..<n {
             let t = Double(i) / sampleRate
-            let u = t / dur
-            let env = sin(u * .pi) * exp(-u * 1.4)
-            let f = 520.0 + 780.0 * sin(u * .pi * 0.85)
-            phase += 2.0 * .pi * f / sampleRate
-            out[i] = Float(sin(phase) * env * 0.18)
+            let att = 0.5 - 0.5 * cos(.pi * min(1.0, t / 0.004))
+            out[i] = Float(sin(2.0 * .pi * 740.0 * t) * att * exp(-t * 24.0) * 0.30)
+        }
+        return out
+    }
+
+    private func synthRotatePrism() -> [Float] {
+        let dur = 0.42
+        let n = Int(dur * sampleRate)
+        var out = [Float](repeating: 0, count: n)
+        let freqs = [783.99, 1174.66]
+        for i in 0..<n {
+            let t = Double(i) / sampleRate
+            var s = 0.0
+            for (idx, f) in freqs.enumerated() {
+                let dt = max(0.0, t - Double(idx) * 0.04)
+                if dt > 0 {
+                    let att = 0.5 - 0.5 * cos(.pi * min(1.0, dt / 0.010))
+                    s += sin(2.0 * .pi * f * dt) * att * exp(-dt * 9.0) * 0.22
+                }
+            }
+            out[i] = Float(s)
         }
         return out
     }

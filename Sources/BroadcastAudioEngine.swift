@@ -566,12 +566,18 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 let avSess = AVAudioSession.sharedInstance()
                 try avSess.setCategory(
                     .playAndRecord,
-                    mode: .videoRecording,
-                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+                    mode: .default,
+                    options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
                 )
                 try? avSess.setPreferredSampleRate(48000)
                 try? avSess.setPreferredIOBufferDuration(0.0053)
                 try avSess.setActive(true)
+                let hasExternalOut = avSess.currentRoute.outputs.contains { port in
+                    port.portType != .builtInReceiver && port.portType != .builtInSpeaker
+                }
+                if !hasExternalOut {
+                    try? avSess.overrideOutputAudioPort(.speaker)
+                }
 
                 let sess = AVCaptureSession()
                 sess.automaticallyConfiguresApplicationAudioSession = false
