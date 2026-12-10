@@ -620,14 +620,13 @@ enum OpticalGrainCache {
 struct BotanicalAtmosphereView: View {
     let isLive: Bool
 
-    /// Organic aperiodic conservatory breeze: continuous gentle air-current breathing + asymmetric 6–9s wind gusts
-    /// with irrational harmonics so tips visibly flex, ripple, and relax naturally (zero robotic wiper loop!).
+    /// Slow, gentle conservatory draft: calm and unhurried, yet softly noticeable whenever your eye rests on the foliage.
     private static func organicGust(t: Double, delay: Double) -> Double {
         let u = t - delay
-        let swell = 0.5 + 0.5 * sin(u * 0.52 + 0.65 * sin(u * 0.29 + 0.4))
-        let gustEnv = pow(max(0.0, swell - 0.18) / 0.82, 1.7)
-        let ambient = 0.42 * sin(u * 0.78 + 0.6) + 0.24 * sin(u * 1.31 + 2.1) + 0.10 * sin(u * 2.07 + 0.3)
-        return 0.25 + gustEnv * (0.95 + 0.32 * sin(u * 0.94)) + ambient * (0.50 + 0.45 * gustEnv)
+        let swell = 0.5 + 0.5 * sin(u * 0.21 + 0.55 * sin(u * 0.11 + 0.4))
+        let gustEnv = pow(max(0.0, swell - 0.12) / 0.88, 1.5)
+        let drift = 0.45 * sin(u * 0.28 + 0.6) + 0.25 * sin(u * 0.44 + 2.1)
+        return 0.18 + gustEnv * 0.62 + drift * (0.35 + 0.30 * gustEnv)
     }
 
     var body: some View {
@@ -840,10 +839,10 @@ struct BotanicalAtmosphereView: View {
         var cur = origin
         for i in 1...steps {
             let f = Double(i) / Double(steps)
-            // Traveling elastic wave propagates visibly from anchored root (f=0) -> flexible tip (f=1)!
-            let gust = organicGust(t: t - f * 0.52, delay: windDelay)
-            let shadowMul = isShadow ? 1.16 : 1.0
-            let elasticFlex = windDir * gust * 0.44 * shadowMul * pow(f, 1.85)
+            // Slow, languid elastic wave traveling gently from anchored root (f=0) -> tip (f=1)
+            let gust = organicGust(t: t - f * 0.85, delay: windDelay)
+            let shadowMul = isShadow ? 1.12 : 1.0
+            let elasticFlex = windDir * gust * 0.19 * shadowMul * pow(f, 1.95)
             let ang = rad0 + restCurve * pow(f, 1.35) + elasticFlex
             cur = CGPoint(x: cur.x + CGFloat(cos(ang)) * ds, y: cur.y + CGFloat(sin(ang)) * ds)
             stemPts.append(cur)
@@ -851,23 +850,23 @@ struct BotanicalAtmosphereView: View {
             stemPath.addLine(to: cur)
         }
 
-        let fillCol = isShadow ? Color(red: 0.01, green: 0.05, blue: 0.045).opacity(0.36) : CyberTheme.celadon.opacity(0.115)
-        let strokeCol = isShadow ? Color.clear : CyberTheme.celadon.opacity(0.16)
-        ctx.stroke(stemPath, with: .color(isShadow ? fillCol : CyberTheme.celadon.opacity(0.20)), lineWidth: isShadow ? 2.4 : 0.95)
+        let fillCol = isShadow ? Color(red: 0.01, green: 0.05, blue: 0.045).opacity(0.34) : CyberTheme.celadon.opacity(0.105)
+        let strokeCol = isShadow ? Color.clear : CyberTheme.celadon.opacity(0.145)
+        ctx.stroke(stemPath, with: .color(isShadow ? fillCol : CyberTheme.celadon.opacity(0.18)), lineWidth: isShadow ? 2.2 : 0.9)
 
         for k in 1...leaflets {
             let f = 0.14 + 0.80 * (Double(k) / (Double(leaflets) + 0.5))
             let idx = min(steps - 1, Int(f * Double(steps)))
             let p0 = stemPts[idx]
             let tang = stemAngs[idx]
-            let localGust = organicGust(t: t - f * 0.58, delay: windDelay)
+            let localGust = organicGust(t: t - f * 0.92, delay: windDelay)
             let env = pow(sin(f * .pi), 0.75)
             let llen = length * 0.24 * CGFloat(0.45 + 0.85 * env)
             let lw = max(2.8, llen * 0.24)
 
             for side in [-1.0, 1.0] {
-                // Sequential rippling leaflet flutter as each breeze sweeps up the frond!
-                let flutter = (0.11 * sin(t * 2.15 - f * 5.2 + side * 0.8) + 0.08 * windDir) * (0.35 + 0.65 * abs(localGust)) * f
+                // Whisper-slow secondary leaflet breath (zero jitter!)
+                let flutter = (0.032 * sin(t * 0.72 - f * 3.2 + side * 0.7) + 0.03 * windDir) * (0.35 + 0.65 * abs(localGust)) * f
                 let lang = tang + side * (0.68 - 0.16 * f) + flutter
                 let ex = p0.x + CGFloat(cos(lang)) * llen
                 let ey = p0.y + CGFloat(sin(lang)) * llen
@@ -906,7 +905,7 @@ struct BotanicalAtmosphereView: View {
     ) {
         let rad0 = baseAngleDeg * .pi / 180.0
         let gust = organicGust(t: t, delay: windDelay)
-        let tipFlex = windDir * gust * 0.30
+        let tipFlex = windDir * gust * 0.13
         let mid = CGPoint(
             x: anchor.x + CGFloat(cos(rad0 + tipFlex * 0.35)) * stemLen * 0.55,
             y: anchor.y + CGFloat(sin(rad0 + tipFlex * 0.35)) * stemLen * 0.55
