@@ -168,40 +168,47 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
     // =========================================================================
     // ZERO-FAIL PURE SWIFT RIFF WAV LOADER & ENCODER + PURE BELL FALLBACKS
     // =========================================================================
+    private static func readU32LE(_ b: [UInt8], at idx: Int) -> UInt32 {
+        let b0 = UInt32(b[idx])
+        let b1 = UInt32(b[idx + 1]) << 8
+        let b2 = UInt32(b[idx + 2]) << 16
+        let b3 = UInt32(b[idx + 3]) << 24
+        return b0 | b1 | b2 | b3
+    }
+
     private func loadBundledWAVDataAndSamples(_ name: String) -> (Data, [Float])? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
               let data = try? Data(contentsOf: url),
               data.count > 44 else { return nil }
 
-        // Parse 16-bit PCM mono WAV data chunk directly into [-1, 1] Float samples for BroadcastAudioEngine!
+        // Parse 16-bit PCM mono WAV "data" chunk directly into [-1, 1] Float samples for BroadcastAudioEngine!
+        let bytes = [UInt8](data)
+        let total = bytes.count
         var offset = 12
         var samples: [Float] = []
-        data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            let total = bytes.count
-            while offset + 8 <= total {
-                let c0 = bytes[offset], c1 = bytes[offset + 1], c2 = bytes[offset + 2], c3 = bytes[offset + 3]
-                let chunkSize = Int(UInt32(bytes[offset + 4])
-                    | (UInt32(bytes[offset + 5]) << 8)
-                    | (UInt32(bytes[offset + 6]) << 16)
-                    | (UInt32(bytes[offset + 7]) << 24))
-                let payloadStart = offset + 8
-                let payloadEnd = min(total, payloadStart + chunkSize)
-                if c0 == 0x64 && c1 == 0x61 && c2 == 0x74 && c3 == 0x61 { // "data"
-                    let sampleCount = (payloadEnd - payloadStart) / 2
-                    samples.reserveCapacity(sampleCount)
-                    var p = payloadStart
-                    while p + 1 < payloadEnd {
-                        let lo = UInt16(bytes[p])
-                        let hi = UInt16(bytes[p + 1]) << 8
-                        let s16 = Int16(bitPattern: lo | hi)
-                        samples.append(Float(s16) / 32768.0)
-                        p += 2
-                    }
-                    break
+
+        while offset + 8 <= total {
+            let isData = bytes[offset] == 0x64
+                && bytes[offset + 1] == 0x61
+                && bytes[offset + 2] == 0x74
+                && bytes[offset + 3] == 0x61
+            let chunkSize = Int(Self.readU32LE(bytes, at: offset + 4))
+            let payloadStart = offset + 8
+            let payloadEnd = min(total, payloadStart + chunkSize)
+            if isData {
+                let sampleCount = max(0, (payloadEnd - payloadStart) / 2)
+                samples.reserveCapacity(sampleCount)
+                var p = payloadStart
+                while p + 1 < payloadEnd {
+                    let lo = UInt16(bytes[p])
+                    let hi = UInt16(bytes[p + 1]) << 8
+                    let s16 = Int16(bitPattern: lo | hi)
+                    samples.append(Float(s16) / 32768.0)
+                    p += 2
                 }
-                offset = payloadStart + chunkSize + (chunkSize & 1)
+                break
             }
+            offset = payloadStart + chunkSize + (chunkSize & 1)
         }
         guard !samples.isEmpty else { return nil }
         return (data, samples)
@@ -211,12 +218,12 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
         let dataBytes = samples.count * 2
         var out = Data(capacity: 44 + dataBytes)
         func appendU32(_ v: UInt32) {
-            var le = v.littleEndian
-            out.append(UnsafeBufferPointer(start: &le, count: 1))
+            let le = v.littleEndian
+            Swift.withUnsafeBytes(of: le) { out.append(contentsOf: $0) }
         }
         func appendU16(_ v: UInt16) {
-            var le = v.littleEndian
-            out.append(UnsafeBufferPointer(start: &le, count: 1))
+            let le = v.littleEndian
+            Swift.withUnsafeBytes(of: le) { out.append(contentsOf: $0) }
         }
         out.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
         appendU32(UInt32(36 + dataBytes))
@@ -233,8 +240,8 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
         appendU32(UInt32(dataBytes))
         for s in samples {
             let clamped = max(-0.98, min(0.98, s))
-            var i16 = Int16(clamped * 32767.0).littleEndian
-            out.append(UnsafeBufferPointer(start: &i16, count: 1))
+            let i16 = Int16(clamped * 32767.0).littleEndian
+            Swift.withUnsafeBytes(of: i16) { out.append(contentsOf: $0) }
         }
         return out
     }
