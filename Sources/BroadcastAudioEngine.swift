@@ -312,6 +312,15 @@ private final class SpectralDenoiser {
     }
 }
 
+/// Isolated lightweight ObservableObject for high-frequency VU & reactive energy telemetry.
+/// Prevents 12-20 Hz meter ticks from rebuilding the entire 2,800-line ContentView hierarchy!
+final class AudioMeterState: ObservableObject {
+    @Published var inputPeakDb: Float = -60.0
+    @Published var outputPeakDb: Float = -60.0
+    @Published var gainReductionDb: Float = 0.0
+    @Published var reactiveLevel: Float = 0.0
+}
+
 /// Unified Real-Time 48 kHz Broadcast Audio Engine for SaticonPocket.
 /// Captures live audio ONCE from any USB-C XLR interface or built-in mic, sums cleanly to centered
 /// broadcast mono, applies the full Shure Prologue 24L -> SM58 DSP chain + lip-sync delay, and feeds
@@ -330,11 +339,10 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     @Published var micModeLabel: String = "STANDARD"
     @Published var isLearningNoise: Bool = false
 
-    // Real-time 20 Hz UI telemetry meters
-    @Published var inputPeakDb: Float = -60.0
-    @Published var outputPeakDb: Float = -60.0
-    @Published var gainReductionDb: Float = 0.0
-    @Published var reactiveLevel: Float = 0.0   // 0..1 smooth voice energy for Astrolabe!
+    /// Isolated fast-updating meters (subscribed ONLY by VU bars & Astrolabe — zero ContentView redraw cascade!)
+    let meters = AudioMeterState()
+    /// Lock-free instant voice energy for BroadcastDirectorEngine beat detection (no SwiftUI publish overhead!)
+    var reactiveLevel: Float = 0.0
 
     /// Called on audioQueue with every mastered 16-bit PCM mono CMSampleBuffer!
     var onProcessedSampleBuffer: ((CMSampleBuffer) -> Void)?
@@ -344,6 +352,7 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     private var dspParams = AudioDSPParams()
 
     private var captureSession: AVCaptureSession?
+    private var pendingStopWork: DispatchWorkItem?
     private var activeConsumers: Set<String> = []
     private let consumerLock = NSLock()
 
@@ -524,24 +533,33 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     // MARK: - Consumer Lifecycle (Recorder / YouTube / AUD Blade Meter)
     func acquireConsumer(_ id: String) {
         consumerLock.lock()
-        let wasEmpty = activeConsumers.isEmpty
         activeConsumers.insert(id)
+        pendingStopWork?.cancel()
+        pendingStopWork = nil
         consumerLock.unlock()
-
-        if wasEmpty {
-            requestPermissionAndStart()
-        }
+        requestPermissionAndStart()
     }
 
     func releaseConsumer(_ id: String) {
         consumerLock.lock()
         activeConsumers.remove(id)
         let nowEmpty = activeConsumers.isEmpty
-        consumerLock.unlock()
-
         if nowEmpty {
-            stopCapture()
+            pendingStopWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.consumerLock.lock()
+                let stillEmpty = self.activeConsumers.isEmpty
+                self.consumerLock.unlock()
+                if stillEmpty {
+                    self.stopCapture()
+                }
+            }
+            pendingStopWork = work
+            // Debounce stop by 1.5s so rapid tab switching past AUD never thrashes AVCaptureSession!
+            audioQueue.asyncAfter(deadline: .now() + 1.5, execute: work)
         }
+        consumerLock.unlock()
     }
 
     private func requestPermissionAndStart() {
@@ -608,10 +626,11 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             self.captureSession = nil
             DispatchQueue.main.async {
                 self.isRunning = false
-                self.inputPeakDb = -60.0
-                self.outputPeakDb = -60.0
-                self.gainReductionDb = 0.0
                 self.reactiveLevel = 0.0
+                self.meters.inputPeakDb = -60.0
+                self.meters.outputPeakDb = -60.0
+                self.meters.gainReductionDb = 0.0
+                self.meters.reactiveLevel = 0.0
             }
         }
     }
@@ -1032,26 +1051,28 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             onProcessedSampleBuffer?(outSB)
         }
 
-        // Publish smooth 20 Hz UI meters & Audio-Reactive Astrolabe energy
+        // Publish smooth ~12 Hz isolated UI meters (zero ContentView redraw cascade!)
         meterInMax = max(meterInMax, inPeak)
         meterOutMax = max(meterOutMax, outPeak)
         meterGrMax = max(meterGrMax, maxGrDb)
         let now = CACurrentMediaTime()
-        if now - lastMeterPublish >= 0.05 {
+        if now - lastMeterPublish >= 0.082 {
             lastMeterPublish = now
             let inDb  = max(-60.0, 20.0 * log10f(max(1e-4, meterInMax)))
             let outDb = max(-60.0, 20.0 * log10f(max(1e-4, meterOutMax)))
             let grDb  = meterGrMax
             let react = max(0.0, min(1.0, (outDb + 42.0) / 38.0))
             let learning = denoiser.isLearning
+            let smoothedReact = self.reactiveLevel * 0.45 + react * 0.55
+            self.reactiveLevel = smoothedReact
             meterInMax = 0
             meterOutMax = 0
             meterGrMax = 0
             DispatchQueue.main.async {
-                self.inputPeakDb = inDb
-                self.outputPeakDb = outDb
-                self.gainReductionDb = grDb
-                self.reactiveLevel = self.reactiveLevel * 0.45 + react * 0.55
+                if abs(self.meters.inputPeakDb - inDb) > 0.35 { self.meters.inputPeakDb = inDb }
+                if abs(self.meters.outputPeakDb - outDb) > 0.35 { self.meters.outputPeakDb = outDb }
+                if abs(self.meters.gainReductionDb - grDb) > 0.25 { self.meters.gainReductionDb = grDb }
+                if abs(self.meters.reactiveLevel - smoothedReact) > 0.015 { self.meters.reactiveLevel = smoothedReact }
                 if self.isLearningNoise != learning {
                     self.isLearningNoise = learning
                 }

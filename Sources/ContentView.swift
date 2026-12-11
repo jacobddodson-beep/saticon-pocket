@@ -4,6 +4,65 @@ import Metal
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Isolated 60 Hz animation state for the old-school corner-stretching CRT static reveal.
+/// Subscribed ONLY by `CRTRevealHostView` so animating the reveal NEVER rebuilds the full ContentView tree!
+final class TubeRevealAnimator: ObservableObject {
+    @Published var progress: Double = 0.0
+}
+
+/// Micro-observed leaf view for the 4:3 CRT reveal (zero parent ContentView invalidations at 60 Hz!).
+private struct CRTRevealHostView<Content: View>: View {
+    @ObservedObject var animator: TubeRevealAnimator
+    let hasVideoSignal: Bool
+    let isTallyActive: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        CRTStaticCornerRevealView(
+            revealProgress: CGFloat(animator.progress),
+            hasVideoSignal: hasVideoSignal,
+            isTallyActive: isTallyActive,
+            content: content
+        )
+    }
+}
+
+/// Micro-observed leaf view for the Audio-Reactive Astrolabe (subscribes ONLY to `audio.meters`!).
+private struct AudioReactiveAstrolabeHost: View {
+    @ObservedObject var meters: AudioMeterState
+    let reactiveEnabled: Bool
+    let isLive: Bool
+    let isRecording: Bool
+    let accent: Color
+    var vortexIntensity: CGFloat = 0.0
+
+    var body: some View {
+        SaticonAstrolabeView(
+            isLive: isLive,
+            isRecording: isRecording,
+            accent: accent,
+            audioLevel: reactiveEnabled ? CGFloat(meters.reactiveLevel) : 0,
+            vortexIntensity: vortexIntensity
+        )
+    }
+}
+
+/// Micro-observed leaf view for live 20-segment Broadcast VU & GR bars (zero ContentView redraws!).
+private struct AudioVUMetersPanel: View {
+    @ObservedObject var meters: AudioMeterState
+
+    var body: some View {
+        VStack(spacing: 4) {
+            BroadcastVUMeterBar(label: "IN",  dbValue: meters.inputPeakDb,  minDb: -60, maxDb: 0)
+            BroadcastVUMeterBar(label: "OUT", dbValue: meters.outputPeakDb, minDb: -60, maxDb: 0)
+            BroadcastVUMeterBar(label: "GR",  dbValue: meters.gainReductionDb, minDb: 0, maxDb: 18, isGainReduction: true)
+        }
+        .padding(7)
+        .background(CyberTheme.voidBg.opacity(0.55))
+        .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+    }
+}
+
 /// Master App State bridging UDP MPEG-2 Ingest -> Metal + CoreML A19 Pro 59.94p Engine ->
 /// Uncluttered Zoomable Viewfinder + Standalone/Simultaneous Recorder + YouTube RTMP.
 final class SaticonStudioModel: ObservableObject {
@@ -46,7 +105,8 @@ final class SaticonStudioModel: ObservableObject {
     // Pre-Stream Zero-Box Conservatory & Old-School Corner-Stretch CRT Static Entrance!
     @Published var hideFeedUntilLive: Bool = true
     @Published var manualFeedOpen: Bool = false
-    @Published var tubeRevealProgress: Double = 0.0
+    @Published var isFeedRevealed: Bool = false
+    let revealAnimator = TubeRevealAnimator()
     private var revealTimer: Timer?
     private var revealAnimToken: Int = 0
 
@@ -220,7 +280,7 @@ final class SaticonStudioModel: ObservableObject {
             comp.mode = Int32(self.broadcastMode.rawValue)
             comp.crtScanlines = self.osCrtScanlines
             comp.isRecording = self.recorder.isRecording ? 1 : 0
-            comp.tubeReveal = Float(self.tubeRevealProgress)
+            comp.tubeReveal = Float(self.revealAnimator.progress)
 
             let outFrames: [MetalSaticonEngine.FieldOutput] = renderY.withUnsafeBytes { yp in
                 renderCb.withUnsafeBytes { cbp in
@@ -300,7 +360,7 @@ final class SaticonStudioModel: ObservableObject {
                 height: Int(uniforms.outHeight),
                 codec: recordCodec
             )
-            if tubeRevealProgress < 0.5 {
+            if !isFeedRevealed {
                 animateTubeReveal(toOpen: true, preDelay: 0.18, playBell: false)
             }
         }
@@ -329,7 +389,8 @@ final class SaticonStudioModel: ObservableObject {
             // then erupt out of the top-left corner as old-school CRT static into live 1983 Saticon!
             revealTimer?.invalidate()
             revealTimer = nil
-            tubeRevealProgress = 0.0
+            revealAnimator.progress = 0.0
+            isFeedRevealed = false
             youtube.startStream(
                 width: activeOutputWidth,
                 height: Int(uniforms.outHeight)
@@ -349,7 +410,7 @@ final class SaticonStudioModel: ObservableObject {
     }
 
     /// Smoothly animates the 4:3 feed window out of / back into the top-left corner as animated CRT static.
-    /// Drives BOTH SwiftUI CRTStaticCornerRevealView AND Metal pass5_os_compositor simultaneously!
+    /// Drives BOTH SwiftUI `CRTRevealHostView` AND Metal `pass5_os_compositor` simultaneously with ZERO ContentView redraw churn!
     func animateTubeReveal(toOpen: Bool, preDelay: Double = 0.0, playBell: Bool = true) {
         revealAnimToken += 1
         let token = revealAnimToken
@@ -357,8 +418,11 @@ final class SaticonStudioModel: ObservableObject {
         revealTimer = nil
 
         let target: Double = toOpen ? 1.0 : 0.0
-        if abs(tubeRevealProgress - target) < 0.005 && preDelay <= 0.001 {
-            tubeRevealProgress = target
+        if isFeedRevealed != toOpen {
+            isFeedRevealed = toOpen
+        }
+        if abs(revealAnimator.progress - target) < 0.005 && preDelay <= 0.001 {
+            revealAnimator.progress = target
             return
         }
 
@@ -367,8 +431,8 @@ final class SaticonStudioModel: ObservableObject {
             if playBell {
                 self.sfx.play(toOpen ? .blackHoleExpand : .blackHoleCollapse)
             }
-            let startVal = self.tubeRevealProgress
-            let duration = toOpen ? 1.08 : 0.42
+            let startVal = self.revealAnimator.progress
+            let duration = toOpen ? 1.05 : 0.42
             let startTime = CFAbsoluteTimeGetCurrent()
             self.revealTimer?.invalidate()
             self.revealTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
@@ -378,9 +442,9 @@ final class SaticonStudioModel: ObservableObject {
                 }
                 let elapsed = CFAbsoluteTimeGetCurrent() - startTime
                 let u = min(1.0, max(0.0, elapsed / duration))
-                self.tubeRevealProgress = startVal + (target - startVal) * u
+                self.revealAnimator.progress = startVal + (target - startVal) * u
                 if u >= 1.0 {
-                    self.tubeRevealProgress = target
+                    self.revealAnimator.progress = target
                     t.invalidate()
                     self.revealTimer = nil
                 }
@@ -395,7 +459,7 @@ final class SaticonStudioModel: ObservableObject {
     }
 
     func toggleManualFeed() {
-        if tubeRevealProgress > 0.5 {
+        if isFeedRevealed {
             manualFeedOpen = false
             animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: true)
         } else {
@@ -409,7 +473,8 @@ final class SaticonStudioModel: ObservableObject {
         revealTimer?.invalidate()
         revealTimer = nil
         manualFeedOpen = true
-        tubeRevealProgress = 0.0
+        revealAnimator.progress = 0.0
+        isFeedRevealed = true
         animateTubeReveal(toOpen: true, preDelay: 0.36, playBell: true)
     }
 
@@ -428,7 +493,7 @@ final class SaticonStudioModel: ObservableObject {
         receiver.setDemoMode(next)
         if next {
             manualFeedOpen = true
-            if tubeRevealProgress < 0.5 {
+            if !isFeedRevealed {
                 animateTubeReveal(toOpen: true, preDelay: 0.0, playBell: true)
             }
         } else if !receiver.isReceivingLive {
@@ -758,7 +823,9 @@ struct ContentView: View {
         let myToken = portalToken
         let hadOpen = hasAnyBladeOpen
 
-        if hadOpen {
+        // Rapid-tap safeguard: if a previous collapse is already mid-flight (portalOpacity <= 0.25),
+        // swap immediately without stacking collapse timers or ever sticking invisible!
+        if hadOpen && portalOpacity > 0.25 {
             // Phase 1: Stretch & spaghettify into the spinning Astrolabe singularity!
             studio.sfx.play(.blackHoleCollapse)
             withAnimation(.easeIn(duration: 0.19)) {
@@ -823,6 +890,9 @@ struct ContentView: View {
     }
 
     private func selectModule(_ mod: RigModule) {
+        if mod == .net {
+            studio.browser.activeTab.ensureInitialLoad()
+        }
         performBlackHoleTabSwitch {
             if self.openModule == mod {
                 self.openModule = nil
@@ -845,8 +915,7 @@ struct ContentView: View {
             // In viewer-facing LIVE OS mode: NO empty screen or box at all until streaming begins!
             shouldShow = (!studio.hideFeedUntilLive && studio.previewCoordinator.hasFrame)
         }
-        let isCurrentlyOpen = studio.tubeRevealProgress > 0.5
-        if shouldShow != isCurrentlyOpen {
+        if shouldShow != studio.isFeedRevealed {
             studio.animateTubeReveal(toOpen: shouldShow, preDelay: 0.0, playBell: shouldShow)
         }
     }
@@ -882,6 +951,7 @@ struct ContentView: View {
                 } else {
                     self.liveTab = .web1
                     self.studio.browser.activeTabIndex = 0
+                    self.studio.browser.tabs[0].ensureInitialLoad()
                     self.studio.browser.overrideCaptureWebView = nil
                     self.activeFieldNote = SaticonFieldGuide.catNet
                     self.camSubOpen = false
@@ -893,6 +963,7 @@ struct ContentView: View {
                 } else {
                     self.liveTab = .web2
                     self.studio.browser.activeTabIndex = 1
+                    self.studio.browser.tabs[1].ensureInitialLoad()
                     self.studio.browser.overrideCaptureWebView = nil
                     self.activeFieldNote = SaticonFieldGuide.catNet
                     self.camSubOpen = false
@@ -1242,11 +1313,12 @@ struct ContentView: View {
                 Spacer(minLength: 2)
 
                 // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe (Audio-Reactive + Black-Hole Vortex!)
-                SaticonAstrolabeView(
+                AudioReactiveAstrolabeHost(
+                    meters: studio.audio.meters,
+                    reactiveEnabled: studio.audio.params.reactiveAstrolabe,
                     isLive: studio.previewCoordinator.hasFrame,
                     isRecording: studio.recorder.isRecording,
                     accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
-                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0,
                     vortexIntensity: vortexBoost
                 )
                 .frame(width: compact ? 84 : 126, height: compact ? 84 : 126)
@@ -1305,9 +1377,9 @@ struct ContentView: View {
                     Spacer(minLength: 2)
 
                     Button(action: { studio.toggleManualFeed() }) {
-                        Text(studio.tubeRevealProgress > 0.5 ? "FEED" : "SHOW")
+                        Text(studio.isFeedRevealed ? "FEED" : "SHOW")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                            .foregroundColor(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint : CyberTheme.copperGlow)
+                            .foregroundColor(studio.isFeedRevealed ? CyberTheme.mint : CyberTheme.copperGlow)
                     }
 
                     Spacer(minLength: 2)
@@ -1501,11 +1573,11 @@ struct ContentView: View {
             }
 
             Button(action: { studio.toggleManualFeed() }) {
-                Text(studio.tubeRevealProgress > 0.5 ? "FEED" : "SHOW")
+                Text(studio.isFeedRevealed ? "FEED" : "SHOW")
                     .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                    .foregroundColor(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint : CyberTheme.copperGlow)
+                    .foregroundColor(studio.isFeedRevealed ? CyberTheme.mint : CyberTheme.copperGlow)
                     .padding(.horizontal, 4).padding(.vertical, 2)
-                    .overlay(Rectangle().stroke(studio.tubeRevealProgress > 0.5 ? CyberTheme.mint.opacity(0.45) : CyberTheme.copperDim, lineWidth: 0.7))
+                    .overlay(Rectangle().stroke(studio.isFeedRevealed ? CyberTheme.mint.opacity(0.45) : CyberTheme.copperDim, lineWidth: 0.7))
             }
 
             Button(action: {
@@ -1616,11 +1688,12 @@ struct ContentView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 16) {
-                SaticonAstrolabeView(
+                AudioReactiveAstrolabeHost(
+                    meters: studio.audio.meters,
+                    reactiveEnabled: studio.audio.params.reactiveAstrolabe,
                     isLive: studio.previewCoordinator.hasFrame,
                     isRecording: studio.recorder.isRecording,
-                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
-                    audioLevel: studio.audio.params.reactiveAstrolabe ? CGFloat(studio.audio.reactiveLevel) : 0
+                    accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper
                 )
                 .frame(width: 96, height: 96)
 
@@ -1694,8 +1767,8 @@ struct ContentView: View {
     // Old-School CRT Static Grow-Out -> Locked 1983 Saticon Tube!)
     // ========================================================================
     private func unclutteredViewfinder(isLandscape: Bool) -> some View {
-        CRTStaticCornerRevealView(
-            revealProgress: CGFloat(studio.tubeRevealProgress),
+        CRTRevealHostView(
+            animator: studio.revealAnimator,
             hasVideoSignal: studio.previewCoordinator.hasFrame,
             isTallyActive: studio.isLiveOrRec
         ) {
@@ -2034,15 +2107,8 @@ struct ContentView: View {
                     .foregroundColor(CyberTheme.copper)
             }
 
-            // Live 20-Segment Botanical Plasma VU & Gain-Reduction Meters!
-            VStack(spacing: 4) {
-                BroadcastVUMeterBar(label: "IN",  dbValue: studio.audio.inputPeakDb,  minDb: -60, maxDb: 0)
-                BroadcastVUMeterBar(label: "OUT", dbValue: studio.audio.outputPeakDb, minDb: -60, maxDb: 0)
-                BroadcastVUMeterBar(label: "GR",  dbValue: studio.audio.gainReductionDb, minDb: 0, maxDb: 18, isGainReduction: true)
-            }
-            .padding(7)
-            .background(CyberTheme.voidBg.opacity(0.55))
-            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+            // Live 20-Segment Botanical Plasma VU & Gain-Reduction Meters (isolated observation — zero ContentView redraws!)
+            AudioVUMetersPanel(meters: studio.audio.meters)
 
             // Instant Broadcast Action Row: MUTE | DSP ON/RAW | LEARN ROOM
             HStack(spacing: 5) {

@@ -630,7 +630,7 @@ struct BotanicalAtmosphereView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let drift = CGFloat(sin(t * 0.16) * 14.0 + sin(t * 0.07) * 6.0)
             let grainStep = Int(t * 9.0) & 7
@@ -958,7 +958,7 @@ struct SaticonAstrolabeView: View {
     var vortexIntensity: CGFloat = 0.0 // 0 = calm idle, 1 = Black-Hole tab-collapse singularity burst!
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let v = min(max(Double(vortexIntensity), 0.0), 1.0)
             let phase = t * (isLive || isRecording ? 0.42 : 0.16) + v * 3.4
@@ -1056,38 +1056,47 @@ struct SaticonAstrolabeView: View {
     }
 }
 
-/// Kinetic Diamond Spine Node — active diamond pulses with an expanding echo-diamond halo,
-/// and idle diamonds gently breathe & shimmer along the optical spine!
+/// Kinetic Diamond Spine Node — pure CoreAnimation GPU-composited breathing & echo halo
+/// (eliminates 7 simultaneous main-thread TimelineView timers for 0% idle CPU & 120 Hz ProMotion smoothness!)
 struct LivingDiamondNode: View {
     let selected: Bool
     let accent: Color
     var phaseOffset: Double = 0.0
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let breathe = 1.0 + 0.11 * sin(t * 2.3 + phaseOffset)
-            let idleBreathe = 1.0 + 0.07 * sin(t * 1.4 + phaseOffset)
-            let echo = (t * 0.42 + phaseOffset * 0.2).truncatingRemainder(dividingBy: 1.0)
-            let idleTilt = sin(t * 0.95 + phaseOffset) * 7.5
+    @State private var breathe: Bool = false
+    @State private var echoExpand: Bool = false
 
-            ZStack {
-                if selected {
-                    DiamondShape()
-                        .stroke(accent.opacity((1.0 - echo) * 0.72), lineWidth: 1.1)
-                        .frame(width: 12 + CGFloat(echo) * 16, height: 12 + CGFloat(echo) * 16)
-                }
+    var body: some View {
+        ZStack {
+            if selected {
                 DiamondShape()
-                    .fill(selected ? accent : CyberTheme.deepInk)
-                    .frame(width: selected ? 12.5 : 8.5, height: selected ? 12.5 : 8.5)
-                    .overlay(
-                        DiamondShape().stroke(selected ? CyberTheme.pearl : CyberTheme.copper.opacity(0.92), lineWidth: 1.05)
-                    )
-                    .scaleEffect(selected ? CGFloat(breathe) : CGFloat(idleBreathe))
-                    .rotationEffect(.degrees(selected ? 0 : idleTilt))
+                    .stroke(accent.opacity(echoExpand ? 0.0 : 0.72), lineWidth: 1.1)
+                    .frame(width: 12, height: 12)
+                    .scaleEffect(echoExpand ? 2.3 : 1.0)
+                    .onAppear {
+                        echoExpand = false
+                        withAnimation(.easeOut(duration: 2.1).repeatForever(autoreverses: false)) {
+                            echoExpand = true
+                        }
+                    }
+                    .onDisappear { echoExpand = false }
             }
+            DiamondShape()
+                .fill(selected ? accent : CyberTheme.deepInk)
+                .frame(width: selected ? 12.5 : 8.5, height: selected ? 12.5 : 8.5)
+                .overlay(
+                    DiamondShape().stroke(selected ? CyberTheme.pearl : CyberTheme.copper.opacity(0.92), lineWidth: 1.05)
+                )
+                .scaleEffect(selected ? (breathe ? 1.10 : 0.94) : (breathe ? 1.06 : 0.95))
+                .rotationEffect(.degrees(selected ? 0 : (breathe ? 6.0 : -6.0)))
         }
         .frame(width: 24, height: 24)
+        .onAppear {
+            let delay = (phaseOffset.truncatingRemainder(dividingBy: 2.4)) * 0.25
+            withAnimation(.easeInOut(duration: 2.4).delay(delay).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+        }
     }
 }
 
@@ -1123,31 +1132,31 @@ struct CopperSplitHandle: View {
     }
 }
 
-/// Delicate optical carrier pulse gliding slowly along the vertical or horizontal spine thread!
+/// Delicate optical carrier pulse gliding slowly along the spine thread (100% GPU CoreAnimation — zero TimelineView!)
 struct SpineCarrierThread: View {
     let isVertical: Bool
+    @State private var sweep: Bool = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let frac = CGFloat((t * 0.19).truncatingRemainder(dividingBy: 1.0))
+        GeometryReader { geo in
+            ZStack(alignment: isVertical ? .top : .leading) {
+                Rectangle()
+                    .fill(CyberTheme.celadon.opacity(0.28))
+                    .frame(width: isVertical ? 1 : nil, height: isVertical ? nil : 1)
 
-            GeometryReader { geo in
-                ZStack(alignment: isVertical ? .top : .leading) {
-                    Rectangle()
-                        .fill(CyberTheme.celadon.opacity(0.28))
-                        .frame(width: isVertical ? 1 : nil, height: isVertical ? nil : 1)
-
-                    // Faint traveling optical pulse
-                    if isVertical {
-                        LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(width: 1.8, height: 34)
-                            .offset(y: max(0, (geo.size.height - 34) * frac))
-                    } else {
-                        LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 42, height: 1.8)
-                            .offset(x: max(0, (geo.size.width - 42) * frac))
-                    }
+                if isVertical {
+                    LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(width: 1.8, height: 34)
+                        .offset(y: sweep ? max(0, geo.size.height - 34) : 0)
+                } else {
+                    LinearGradient(colors: [.clear, CyberTheme.mint.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 42, height: 1.8)
+                        .offset(x: sweep ? max(0, geo.size.width - 42) : 0)
+                }
+            }
+            .onAppear {
+                withAnimation(.linear(duration: 5.2).repeatForever(autoreverses: false)) {
+                    sweep = true
                 }
             }
         }

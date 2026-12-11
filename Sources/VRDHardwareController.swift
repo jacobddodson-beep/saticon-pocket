@@ -15,17 +15,20 @@ final class VRDHardwareController: ObservableObject {
     private var sockFd: Int32 = -1
     private var monitorTimer: Timer?
     private let pathMonitor = NWPathMonitor()
+    private let netQueue = DispatchQueue(label: "com.saticon.vrd.netpoll", qos: .utility)
 
     init() {
         sockFd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = (path.status == .satisfied)
             DispatchQueue.main.async {
-                self?.internetAvailable = (path.status == .satisfied)
+                guard let self = self, self.internetAvailable != online else { return }
+                self.internetAvailable = online
             }
         }
-        pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor.start(queue: netQueue)
 
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.refreshUsbEthernetStatus()
         }
         refreshUsbEthernetStatus()
@@ -37,34 +40,39 @@ final class VRDHardwareController: ObservableObject {
         if sockFd >= 0 { close(sockFd) }
     }
 
-    /// Scans iOS network interfaces (`en*`) to detect the VRD-MC3's `10.77.0.x` USB-C NCM link.
+    /// Scans iOS network interfaces (`en*`) off the main thread to detect VRD-MC3's `10.77.0.x` USB-C NCM link.
     func refreshUsbEthernetStatus() {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
-        defer { freeifaddrs(ifaddr) }
+        netQueue.async { [weak self] in
+            var ifaddr: UnsafeMutablePointer<ifaddrs>?
+            guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
+            defer { freeifaddrs(ifaddr) }
 
-        var foundIP: String? = nil
-        var cur: UnsafeMutablePointer<ifaddrs>? = first
-        while let p = cur {
-            if let sa = p.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
-                var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                getnameinfo(sa, socklen_t(sa.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST)
-                let ip = String(cString: buf)
-                if ip.hasPrefix("10.77.0.") {
-                    foundIP = ip
-                    break
+            var foundIP: String? = nil
+            var cur: UnsafeMutablePointer<ifaddrs>? = first
+            while let p = cur {
+                if let sa = p.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                    var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    getnameinfo(sa, socklen_t(sa.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST)
+                    let ip = String(cString: buf)
+                    if ip.hasPrefix("10.77.0.") {
+                        foundIP = ip
+                        break
+                    }
                 }
+                cur = p.pointee.ifa_next
             }
-            cur = p.pointee.ifa_next
-        }
 
-        DispatchQueue.main.async {
-            if let ip = foundIP {
-                self.usbEthernetConnected = true
-                self.usbLocalIP = ip
-            } else {
-                self.usbEthernetConnected = false
-                self.usbLocalIP = "—"
+            let connected = (foundIP != nil)
+            let ipStr = foundIP ?? "—"
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                // Only publish when link state actually changes — zero idle SwiftUI invalidations!
+                if self.usbEthernetConnected != connected {
+                    self.usbEthernetConnected = connected
+                }
+                if self.usbLocalIP != ipStr {
+                    self.usbLocalIP = ipStr
+                }
             }
         }
     }

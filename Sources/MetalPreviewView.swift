@@ -9,6 +9,7 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ciContext: CIContext
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     private let lock = NSLock()
     private var fieldQueue: [CVPixelBuffer] = []
     private var lastDisplayedBuffer: CVPixelBuffer?
@@ -87,7 +88,7 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
                     to: drawable.texture,
                     commandBuffer: cmd,
                     bounds: bounds,
-                    colorSpace: CGColorSpaceCreateDeviceRGB()
+                    colorSpace: Self.deviceRGB
                 )
             }
         }
@@ -114,7 +115,7 @@ struct MetalPreviewView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
-        uiView.setNeedsLayout()
+        // autoResizeDrawable handles layout changes natively without forcing drawable thrash on every SwiftUI diff!
     }
 }
 

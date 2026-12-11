@@ -42,9 +42,12 @@ final class WebTabSession: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     let webView: WKWebView
+    private let initialURL: String
+    private var hasLoadedInitial: Bool = false
 
     init(label: String, initialURL: String) {
         self.label = label
+        self.initialURL = initialURL
         self.urlInput = initialURL
         self.currentTitle = label
 
@@ -60,6 +63,12 @@ final class WebTabSession: NSObject, ObservableObject, WKNavigationDelegate {
 
         super.init()
         wv.navigationDelegate = self
+    }
+
+    /// Lazy-loads the initial page ONLY when the user first opens this web tab (eliminates launch WebKit thrash!).
+    func ensureInitialLoad() {
+        guard !hasLoadedInitial else { return }
+        hasLoadedInitial = true
         navigate(to: initialURL)
     }
 
@@ -113,8 +122,10 @@ final class WebTabSession: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func syncNav() {
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        let back = webView.canGoBack
+        let fwd = webView.canGoForward
+        if canGoBack != back { canGoBack = back }
+        if canGoForward != fwd { canGoForward = fwd }
     }
 
     /// Tasteful "Old-Internet / Viridian CRT" dark stylesheet that keeps photos natural
