@@ -55,7 +55,8 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
     private var wavDataBySFX: [SaticonSFX: Data] = [:]
     private var playerPools: [SaticonSFX: [AVAudioPlayer]] = [:]
     private var poolCursors: [SaticonSFX: Int] = [:]
-    private var configuredMicState: Bool? = nil
+    private var sessionActivated: Bool = false
+    private var hasUpgradedToPlayAndRecord: Bool = false
     private var loadedWavCount = 0
     private var lastPublishedStatus: String = ""
 
@@ -84,14 +85,13 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
 
     @objc private func handleAudioInterruption() {
         sfxQueue.async { [weak self] in
-            self?.configuredMicState = nil
+            self?.sessionActivated = false
             self?.publishStatusIfChanged()
         }
     }
 
     @objc private func handleAudioRouteChange() {
         sfxQueue.async { [weak self] in
-            self?.configuredMicState = nil
             self?.publishStatusIfChanged()
         }
     }
@@ -112,13 +112,14 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
         }
     }
 
-    /// Configures `AVAudioSession` ONLY when needed (once on first play, or if mic active state / route changed).
-    /// Runs exclusively on `sfxQueue` so `mediaserverd` IPC NEVER freezes the SwiftUI UI thread!
+    /// Configures `AVAudioSession` ONCE (or upgrades once from `.playback` -> `.playAndRecord` when mic starts).
+    /// NEVER downgrades back to `.playback` mid-session, preventing CoreAudio IO resets that cut off bell tails!
     private func ensureSessionReadyOnSFXQueue(micOn: Bool) {
-        if configuredMicState == micOn { return }
+        let needUpgrade = micOn && !hasUpgradedToPlayAndRecord
+        if sessionActivated && !needUpgrade { return }
         let sess = AVAudioSession.sharedInstance()
         do {
-            if micOn {
+            if micOn || hasUpgradedToPlayAndRecord {
                 if sess.category != .playAndRecord || sess.mode != .default {
                     try sess.setCategory(
                         .playAndRecord,
@@ -133,16 +134,17 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
                 if !hasExternalOut {
                     try? sess.overrideOutputAudioPort(.speaker)
                 }
+                hasUpgradedToPlayAndRecord = true
             } else {
                 if sess.category != .playback {
                     try sess.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 }
                 try sess.setActive(true)
             }
-            configuredMicState = micOn
+            sessionActivated = true
             publishStatusIfChanged()
         } catch {
-            configuredMicState = nil
+            sessionActivated = false
             publishStatusIfChanged(errorNote: error.localizedDescription)
         }
     }
@@ -173,7 +175,7 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
                 player.volume = min(1.0, finalGain * 0.92)
                 if !player.play() {
                     // Recover cleanly once if iOS paused the audio session
-                    self.configuredMicState = nil
+                    self.sessionActivated = false
                     self.ensureSessionReadyOnSFXQueue(micOn: micOn)
                     player.prepareToPlay()
                     _ = player.play()
