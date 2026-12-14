@@ -73,7 +73,7 @@ final class MasterRecorder: NSObject, ObservableObject {
             ?? FileManager.default.temporaryDirectory
         let recDir = docsDir.appendingPathComponent("Recordings", isDirectory: true)
         try? FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
-        let url = recDir.appendingPathComponent("Saticon_\(fmt.string(from: Date())).\(ext)")
+        let url = recDir.appendingPathComponent("Verdant_\(fmt.string(from: Date())).\(ext)")
         try? FileManager.default.removeItem(at: url)
 
         do {

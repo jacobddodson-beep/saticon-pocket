@@ -38,12 +38,11 @@ enum SpineMode: Int {
     case live = 1
 }
 
-/// Content & browsing destinations along the diamond spine when in LIVE OS mode.
+/// Content & browsing destinations along the diamond spine in VERDANT mode.
 enum LiveDeskTab: String, CaseIterable, Identifiable {
-    case tube = "TUBE"
+    case tube = "FEED"
     case dir  = "DIR"
-    case web1 = "WEB1"
-    case web2 = "WEB2"
+    case net  = "NET"
     case chat = "CHAT"
     case log  = "LOG"
     case cam  = "CAM"
@@ -53,10 +52,9 @@ enum LiveDeskTab: String, CaseIterable, Identifiable {
         switch self {
         case .tube: return "01"
         case .dir:  return "02"
-        case .web1: return "03"
-        case .web2: return "04"
-        case .chat: return "05"
-        case .log:  return "06"
+        case .net:  return "03"
+        case .chat: return "04"
+        case .log:  return "05"
         case .cam:  return "◇"
         }
     }
@@ -129,16 +127,16 @@ struct FieldNote: Equatable {
 
 enum SaticonFieldGuide {
     static let overview = FieldNote(
-        code: "SYS // 1983",
-        title: "SATICON POCKET OS",
-        summary: "Live 1983 Hitachi VK-C830 Saticon pickup tube bridged via custom 2006 Sony VRD-MC3 USB-C Ethernet into iPhone 17 Pro Max Metal & A19 Pro.",
+        code: "VERDANT // 02",
+        title: "VERDANT OS",
+        summary: "Nocturnal botanical broadcast terminal & open web OS bridging your 1983 tube camera via custom USB-C Ethernet into real-time Metal & A19 Pro processing.",
         bullets: [
+            "Open NET to watch YouTube, search & add/close tabs",
             "Pinch 4:3 feed up to 4× to check focus",
-            "Double-tap feed for 1× ↔ 2.2× snap",
-            "Tap any '?' badge to inspect here"
+            "Flip TUBE+WEB to composite your browser live on air"
         ],
-        nodes: ["VK-C830", "VRD-MC3", "A19 PRO"],
-        symbols: ["◎", "⇄", "◆"]
+        nodes: ["OPTIC", "VERDANT", "ON-AIR"],
+        symbols: ["◎", "◈", "✦"]
     )
 
     static let catSignal = FieldNote(
@@ -207,16 +205,16 @@ enum SaticonFieldGuide {
     )
 
     static let catNet = FieldNote(
-        code: "SPEC // NET.07",
-        title: "IN-UNIVERSE NET & OS CAST",
-        summary: "Self-contained 2002 web terminal & stream log pad inside SATICON // 83. Browse privately while streaming pure 4:3 tube video, OR flip to TUBE+WEB / SPLIT to composite the live browser + Saticon directly on-air!",
+        code: "VERDANT // NET",
+        title: "MULTI-TAB WEB OS",
+        summary: "Full in-universe browser inside VERDANT. Watch YouTube inline with sound, search the web, add (+) or close (×) tabs, switch Desktop/Mobile views, and flip TUBE+WEB to share live on stream!",
         bullets: [
-            "PRIVATE: only you see the browser",
-            "TUBE+WEB / SPLIT: GPU-composited on-air",
-            "Never exposes iOS apps or notifications"
+            "Tap + to add tabs, × to close (stops media cleanly)",
+            "DESK switches mobile <-> desktop layouts",
+            "PRIVATE keeps browsing local; TUBE+WEB puts it on air"
         ],
-        nodes: ["NET WEB", "METAL OS", "ON-AIR"],
-        symbols: ["◎", "⊞", "◉"]
+        nodes: ["MULTI-TAB", "MEDIA", "ON-AIR"],
+        symbols: ["⊞", "▶", "◉"]
     )
 
     static let catDirector = FieldNote(
@@ -1668,7 +1666,7 @@ struct EditorialSpecPlate: View {
 
                     Spacer(minLength: 4)
 
-                    Text("VK-C830  →  VRD-MC3  →  A19 PRO")
+                    Text("VERDANT // OPTICAL BROADCAST OS")
                         .font(.system(size: 8, design: .monospaced))
                         .foregroundColor(CyberTheme.celadon.opacity(0.42))
                 }
@@ -1861,7 +1859,7 @@ private struct CRTStaticNoiseOverlay: View {
                 if showWaitingTag {
                     HStack(spacing: 5) {
                         DiamondShape().fill(CyberTheme.copperGlow).frame(width: 5, height: 5)
-                        Text("TUNING // WAITING FOR SATICON SIGNAL")
+                        Text("TUNING // VERDANT SIGNAL STANDBY")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.pearl.opacity(0.88))
                     }

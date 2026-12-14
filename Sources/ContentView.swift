@@ -193,6 +193,8 @@ final class SaticonStudioModel: ObservableObject {
         director.metalEngine = engine
         director.currentVoiceEnergy = { [weak self] in self?.audio.reactiveLevel ?? 0 }
         director.onCardPresented = { [weak self] in self?.sfx.play(.directorCue) }
+        browser.onTabAdded = { [weak self] in self?.sfx.play(.subBladeOpen) }
+        browser.onTabClosed = { [weak self] in self?.sfx.play(.blackHoleCollapse) }
         sfx.onBroadcastSFX = { [weak self] samples, gain in
             self?.audio.enqueueBroadcastSFX(samples, gain: gain)
         }
@@ -610,10 +612,10 @@ struct ContentView: View {
             : (4.0 / 3.0)
     }
 
-    /// True whenever a wide content/browsing blade (DIR, WEB1, WEB2, CHAT, LOG, or RIG->NET) is currently open.
+    /// True whenever a wide content/browsing blade (DIR, NET, CHAT, LOG, or RIG->NET) is currently open.
     private var isContentBladeOpen: Bool {
         if spineMode == .live {
-            return liveTab == .dir || liveTab == .web1 || liveTab == .web2 || liveTab == .chat || liveTab == .log
+            return liveTab == .dir || liveTab == .net || liveTab == .chat || liveTab == .log
         }
         return openModule == .net
     }
@@ -794,19 +796,19 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 2-Mode Spine Selection & Swipe Cycling (RIG <-> LIVE OS)
+    // MARK: - 2-Mode Spine Selection & Swipe Cycling (RIG <-> VERDANT)
     private func toggleSpineMode() {
         studio.sfx.play(.diamondTap)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             if spineMode == .rig {
                 spineMode = .live
-                liveTab = (openModule == .net) ? .web1 : .tube
+                liveTab = (openModule == .net) ? .net : .tube
                 camSubOpen = false
                 if liveTab != .cam { openModule = nil }
             } else {
                 spineMode = .rig
                 camSubOpen = false
-                if liveTab == .web1 || liveTab == .web2 { openModule = .net }
+                if liveTab == .net { openModule = .net }
             }
         }
     }
@@ -945,25 +947,12 @@ struct ContentView: View {
                     self.openModule = nil
                     self.studio.browser.overrideCaptureWebView = self.studio.director.stageWebView
                 }
-            case .web1:
-                if self.liveTab == .web1 {
+            case .net:
+                if self.liveTab == .net {
                     self.liveTab = .tube
                 } else {
-                    self.liveTab = .web1
-                    self.studio.browser.activeTabIndex = 0
-                    self.studio.browser.tabs[0].ensureInitialLoad()
-                    self.studio.browser.overrideCaptureWebView = nil
-                    self.activeFieldNote = SaticonFieldGuide.catNet
-                    self.camSubOpen = false
-                    self.openModule = nil
-                }
-            case .web2:
-                if self.liveTab == .web2 {
-                    self.liveTab = .tube
-                } else {
-                    self.liveTab = .web2
-                    self.studio.browser.activeTabIndex = 1
-                    self.studio.browser.tabs[1].ensureInitialLoad()
+                    self.liveTab = .net
+                    self.studio.browser.activeTab.ensureInitialLoad()
                     self.studio.browser.overrideCaptureWebView = nil
                     self.activeFieldNote = SaticonFieldGuide.catNet
                     self.camSubOpen = false
@@ -1049,6 +1038,10 @@ struct ContentView: View {
         let hasBlade = hasAnyBladeOpen
         let rightPortalW: CGFloat = {
             if hasBlade || showFieldGuide {
+                if isContentBladeOpen && !showFieldGuide {
+                    let maxW = studio.isFeedRevealed ? (size.width * 0.62) : (size.width * 0.82)
+                    return min(max(size.width * landscapeBladeRatio, 260), maxW)
+                }
                 return min(max(size.width * 0.34, 248), 326)
             }
             return min(max(size.width * 0.24, 170), 220)
@@ -1161,7 +1154,7 @@ struct ContentView: View {
                         Circle()
                             .fill(spineMode == .live ? CyberTheme.mint : CyberTheme.copper)
                             .frame(width: 5, height: 5)
-                        Text(spineMode == .live ? "LIVE OS" : "RIG 83")
+                        Text(spineMode == .live ? "VERDANT" : "RIG")
                             .font(.system(size: 8, weight: .black, design: .monospaced))
                             .foregroundColor(spineMode == .live ? CyberTheme.mint : CyberTheme.copperGlow)
                     }
@@ -1341,7 +1334,7 @@ struct ContentView: View {
                 Spacer(minLength: 2)
 
                 if !compact {
-                    Text("3.579545 MHz // VK-C830")
+                    Text("VERDANT // 02")
                         .font(.system(size: 7.5, design: .monospaced))
                         .foregroundColor(CyberTheme.pearl.opacity(0.48))
                 }
@@ -1526,14 +1519,14 @@ struct ContentView: View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("SATICON // 83")
+                    Text("VERDANT")
                         .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
-                        .tracking(0.8)
+                        .tracking(1.6)
                         .foregroundColor(CyberTheme.copperGlow)
 
-                    // 1-Tap RIG <-> LIVE OS Mode Toggle
+                    // 1-Tap RIG <-> VERDANT Mode Toggle
                     Button(action: { toggleSpineMode() }) {
-                        Text(spineMode == .live ? "LIVE OS" : "RIG")
+                        Text(spineMode == .live ? "OS" : "RIG")
                             .font(.system(size: 7.5, weight: .black, design: .monospaced))
                             .foregroundColor(spineMode == .live ? CyberTheme.deepInk : CyberTheme.copperGlow)
                             .padding(.horizontal, 5).padding(.vertical, 2)
@@ -1698,7 +1691,7 @@ struct ContentView: View {
                 .frame(width: 96, height: 96)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("OPTICAL BUS // READY")
+                    Text("VERDANT BUS // READY")
                         .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
                         .tracking(0.8)
                         .foregroundColor(CyberTheme.copperGlow)
@@ -2387,10 +2380,10 @@ struct ContentView: View {
                 ) {
                     directorBladeBody
                 }
-            case .web1, .web2:
+            case .net:
                 ChamferedGlassBlade(
-                    code: liveTab == .web1 ? "NET // 01" : "NET // 02",
-                    title: studio.browser.activeTab.currentTitle.uppercased(),
+                    code: "VERDANT // NET (\(studio.browser.tabs.count))",
+                    title: studio.browser.activeTab.shortTabTitle,
                     accent: studio.broadcastMode.isOnAir ? CyberTheme.tally : CyberTheme.jade,
                     onClose: { closeActiveBlade() }
                 ) {
@@ -2601,7 +2594,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 06 — IN-UNIVERSE 2002 NET TERMINAL (Dual Persistent Tabs + TUBE+WEB Hero Ratio + ⇄ Swap!)
+    // MARK: 06 — VERDANT MULTI-TAB WEB OS (Dynamic + / × Tabs, YouTube Inline Video, Desktop Mode, Zoom!)
     private var netTerminalBladeBody: some View {
         let tab = studio.browser.activeTab
         let urlBinding = Binding<String>(
@@ -2610,7 +2603,124 @@ struct ContentView: View {
         )
 
         return VStack(spacing: 0) {
-            // 1. ON-AIR Broadcast Safety Strip (PRIVATE | TUBE+WEB | WEB+PIP | SPLIT) + CRT + ⇄ Size Swap!
+            // 1. Dynamic Multi-Tab Strip ([ ◈ YOUTUBE × ]  [ ◈ VERDANT // NET × ]  [ + ])
+            HStack(spacing: 4) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(studio.browser.tabs.enumerated()), id: \.element.id) { idx, t in
+                            let isCur = (idx == studio.browser.activeTabIndex)
+                            HStack(spacing: 4) {
+                                Button(action: {
+                                    if !isCur {
+                                        studio.sfx.play(.subBladeOpen)
+                                        studio.browser.selectTab(index: idx)
+                                    }
+                                }) {
+                                    HStack(spacing: 4) {
+                                        DiamondShape()
+                                            .fill(isCur ? CyberTheme.mint : CyberTheme.copperDim)
+                                            .frame(width: 5, height: 5)
+                                        Text(t.shortTabTitle)
+                                            .font(.system(size: 8, weight: isCur ? .heavy : .semibold, design: .monospaced))
+                                            .foregroundColor(isCur ? CyberTheme.ink : CyberTheme.inkDim)
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                Button(action: {
+                                    studio.browser.closeTab(id: t.id)
+                                }) {
+                                    Text("×")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(isCur ? CyberTheme.copperGlow : CyberTheme.inkDim.opacity(0.75))
+                                        .frame(width: 14, height: 14)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(isCur ? CyberTheme.jade.opacity(0.20) : CyberTheme.voidBg.opacity(0.60))
+                            .overlay(Rectangle().stroke(isCur ? CyberTheme.mint.opacity(0.85) : CyberTheme.celadon.opacity(0.22), lineWidth: 0.8))
+                        }
+                    }
+                }
+
+                // + Add New Tab button (spawns VERDANT // NET launch portal!)
+                Button(action: {
+                    studio.browser.addTab(url: nil, select: true)
+                }) {
+                    Text("+")
+                        .font(.system(size: 12, weight: .black, design: .monospaced))
+                        .foregroundColor(CyberTheme.deepInk)
+                        .frame(width: 24, height: 22)
+                        .background(CyberTheme.mint)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 5)
+            .padding(.bottom, 4)
+            .background(CyberTheme.voidBg.opacity(0.65))
+
+            // 2. Full Navigation + Smart Address / Google Search Bar (◂ ▸ ↻ ⌂ [ URL / Search × ] GO)
+            HStack(spacing: 3) {
+                Button(action: { tab.goBack() }) {
+                    Text("◂")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(tab.canGoBack ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.32))
+                        .frame(width: 20, height: 24)
+                }
+                Button(action: { tab.goForward() }) {
+                    Text("▸")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(tab.canGoForward ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.32))
+                        .frame(width: 20, height: 24)
+                }
+                Button(action: { tab.reloadOrStop() }) {
+                    Text(tab.isLoading ? "✕" : "↻")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(tab.isLoading ? CyberTheme.tally : CyberTheme.copperGlow)
+                        .frame(width: 20, height: 24)
+                }
+                Button(action: { tab.loadVerdantStartPortal() }) {
+                    Image(systemName: "house")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(CyberTheme.jade)
+                        .frame(width: 20, height: 24)
+                }
+
+                HStack(spacing: 3) {
+                    TextField("Search Google or enter URL...", text: urlBinding)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(CyberTheme.ink)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .onSubmit { tab.navigate(to: tab.urlInput) }
+
+                    if !tab.urlInput.isEmpty {
+                        Button(action: { tab.urlInput = "" }) {
+                            Text("×")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(CyberTheme.inkDim)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .background(CyberTheme.voidBg.opacity(0.80))
+                .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+
+                Button(action: { tab.navigate(to: tab.urlInput) }) {
+                    Text("GO")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(CyberTheme.deepInk)
+                        .padding(.horizontal, 7).padding(.vertical, 5)
+                        .background(CyberTheme.jade)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            // 3. Compact OS Utility & Bookmarks Strip (Air Mode · DESK · Zoom · CRT · Wide · Bookmarks)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(OSBroadcastMode.allCases) { m in
@@ -2626,39 +2736,50 @@ struct ContentView: View {
                                     Circle().fill(Color.white).frame(width: 4.5, height: 4.5)
                                 }
                                 Text(m.shortLabel)
-                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                    .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
                             }
                             .foregroundColor(sel ? (m.isOnAir ? .white : CyberTheme.deepInk) : CyberTheme.inkDim)
-                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .padding(.horizontal, 5.5).padding(.vertical, 3.5)
                             .background(sel ? col : CyberTheme.voidBg.opacity(0.55))
-                            .overlay(Rectangle().stroke(sel ? col : CyberTheme.celadon.opacity(0.24), lineWidth: 0.8))
+                            .overlay(Rectangle().stroke(sel ? col : CyberTheme.celadon.opacity(0.24), lineWidth: 0.75))
                         }
                     }
 
-                    // Dual Tab Quick-Switch when opened from RIG mode (in LIVE OS mode WEB1/WEB2 are on the spine!)
-                    if spineMode == .rig {
-                        Button(action: {
-                            studio.browser.activeTabIndex = (studio.browser.activeTabIndex == 0) ? 1 : 0
-                        }) {
-                            Text("TAB \(studio.browser.activeTabIndex + 1)/2")
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                                .foregroundColor(CyberTheme.copperGlow)
-                                .padding(.horizontal, 6).padding(.vertical, 4.5)
-                                .background(CyberTheme.voidBg.opacity(0.55))
-                                .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
-                        }
+                    Button(action: { tab.toggleDesktopMode() }) {
+                        Text(tab.isDesktopMode ? "DESK" : "MOB")
+                            .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                            .foregroundColor(tab.isDesktopMode ? CyberTheme.deepInk : CyberTheme.copperGlow)
+                            .padding(.horizontal, 5.5).padding(.vertical, 3.5)
+                            .background(tab.isDesktopMode ? CyberTheme.copperGlow : CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+                    }
+
+                    Button(action: { tab.adjustZoom(delta: -0.1) }) {
+                        Text("A−")
+                            .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(CyberTheme.celadon)
+                            .padding(.horizontal, 5).padding(.vertical, 3.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
+                    }
+                    Button(action: { tab.adjustZoom(delta: 0.1) }) {
+                        Text("A+")
+                            .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(CyberTheme.celadon)
+                            .padding(.horizontal, 5).padding(.vertical, 3.5)
+                            .background(CyberTheme.voidBg.opacity(0.55))
+                            .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
                     }
 
                     Button(action: { tab.botanicalWebTint.toggle() }) {
                         Text("CRT")
-                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(tab.botanicalWebTint ? CyberTheme.deepInk : CyberTheme.jade)
-                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .padding(.horizontal, 5.5).padding(.vertical, 3.5)
                             .background(tab.botanicalWebTint ? CyberTheme.jade : CyberTheme.voidBg.opacity(0.55))
-                            .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.8))
+                            .overlay(Rectangle().stroke(CyberTheme.jade.opacity(0.6), lineWidth: 0.75))
                     }
 
-                    // 1-Tap PGM Peek (switches local viewfinder between full 4:3 Saticon and 16:9 ON-AIR Program!)
                     if studio.broadcastMode.isOnAir {
                         Button(action: {
                             withAnimation(.easeInOut(duration: 0.18)) {
@@ -2666,26 +2787,45 @@ struct ContentView: View {
                             }
                         }) {
                             Text(studio.previewProgramOutput ? "PGM ON" : "PGM")
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
                                 .foregroundColor(studio.previewProgramOutput ? .white : CyberTheme.tally)
-                                .padding(.horizontal, 6).padding(.vertical, 4.5)
+                                .padding(.horizontal, 5.5).padding(.vertical, 3.5)
                                 .background(studio.previewProgramOutput ? CyberTheme.tally : CyberTheme.voidBg.opacity(0.55))
-                                .overlay(Rectangle().stroke(CyberTheme.tally, lineWidth: 0.8))
+                                .overlay(Rectangle().stroke(CyberTheme.tally, lineWidth: 0.75))
                         }
                     }
 
-                    // 1-Tap Local Screen Size Swap (Saticon Hero <-> Web Wide!)
+                    // 1-Tap Local Width Cycle: COMPACT (34%) <-> WIDE (56%) <-> FULL (78% when feed hidden!)
                     Button(action: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            landscapeBladeRatio = (landscapeBladeRatio > 0.44) ? 0.34 : 0.54
+                            if landscapeBladeRatio < 0.45 {
+                                landscapeBladeRatio = 0.56
+                            } else if !studio.isFeedRevealed && landscapeBladeRatio < 0.70 {
+                                landscapeBladeRatio = 0.78
+                            } else {
+                                landscapeBladeRatio = 0.34
+                            }
                         }
                     }) {
-                        Text(landscapeBladeRatio > 0.44 ? "⇄ TUBE" : "⇄ WIDE")
-                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                        Text(landscapeBladeRatio > 0.65 ? "⇄ SLIM" : (landscapeBladeRatio > 0.45 ? "⇄ STD" : "⇄ WIDE"))
+                            .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.copperGlow)
-                            .padding(.horizontal, 6).padding(.vertical, 4.5)
+                            .padding(.horizontal, 5.5).padding(.vertical, 3.5)
                             .background(CyberTheme.voidBg.opacity(0.55))
-                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
+                            .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.75))
+                    }
+
+                    Rectangle().fill(CyberTheme.copperDim).frame(width: 1, height: 14).padding(.horizontal, 2)
+
+                    ForEach(studio.browser.bookmarks) { bm in
+                        Button(action: { tab.navigate(to: bm.url) }) {
+                            Text(bm.label)
+                                .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
+                                .foregroundColor(CyberTheme.celadon)
+                                .padding(.horizontal, 6).padding(.vertical, 3.5)
+                                .background(CyberTheme.voidBg.opacity(0.55))
+                                .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
+                        }
                     }
 
                     SpecQuestionBadge(active: showFieldGuide && activeFieldNote == SaticonFieldGuide.catNet) {
@@ -2693,81 +2833,28 @@ struct ContentView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.vertical, 4)
             }
-            .background(CyberTheme.voidBg.opacity(0.52))
+            .background(CyberTheme.voidBg.opacity(0.45))
 
-            // 2. 2002 Terminal Address Bar (Back / Fwd / Reload / URL or Search)
-            HStack(spacing: 4) {
-                Button(action: { tab.goBack() }) {
-                    Text("◂")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(tab.canGoBack ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
-                        .frame(width: 20, height: 24)
-                }
-                Button(action: { tab.goForward() }) {
-                    Text("▸")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(tab.canGoForward ? CyberTheme.celadon : CyberTheme.inkDim.opacity(0.35))
-                        .frame(width: 20, height: 24)
-                }
-                Button(action: { tab.reload() }) {
-                    Text("↻")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(CyberTheme.copperGlow)
-                        .frame(width: 20, height: 24)
-                }
-
-                TextField("URL or search...", text: urlBinding)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(CyberTheme.ink)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    .submitLabel(.go)
-                    .onSubmit { tab.navigate(to: tab.urlInput) }
-                    .padding(.horizontal, 6).padding(.vertical, 4)
-                    .background(CyberTheme.voidBg.opacity(0.75))
-                    .overlay(Rectangle().stroke(CyberTheme.copperDim, lineWidth: 0.8))
-
-                Button(action: { tab.navigate(to: tab.urlInput) }) {
-                    Text("GO")
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                        .foregroundColor(CyberTheme.deepInk)
-                        .padding(.horizontal, 7).padding(.vertical, 5)
-                        .background(CyberTheme.jade)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-
-            // 3. One-Tap Quick Portal Bookmarks Strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(studio.browser.bookmarks) { bm in
-                        Button(action: { tab.navigate(to: bm.url) }) {
-                            Text(bm.label)
-                                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                                .foregroundColor(CyberTheme.celadon)
-                                .padding(.horizontal, 7).padding(.vertical, 3.5)
-                                .background(CyberTheme.voidBg.opacity(0.55))
-                                .overlay(Rectangle().stroke(CyberTheme.celadon.opacity(0.26), lineWidth: 0.7))
-                        }
+            // Live luminous mint loading progress hairline
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(CyberTheme.copperDim.opacity(0.35))
+                    if tab.isLoading {
+                        Rectangle()
+                            .fill(CyberTheme.mint)
+                            .frame(width: max(12, g.size.width * CGFloat(tab.loadProgress)))
+                            .animation(.easeOut(duration: 0.15), value: tab.loadProgress)
                     }
                 }
-                .padding(.horizontal, 8)
             }
-            .padding(.bottom, 4)
+            .frame(height: 1.8)
 
-            // Subtle 1.5pt mint loading hairline
-            Rectangle()
-                .fill(tab.isLoading ? CyberTheme.mint : CyberTheme.copperDim.opacity(0.45))
-                .frame(height: 1.5)
-
-            // 4. Persistent Live WebView (swaps seamlessly between WEB 1 and WEB 2!)
+            // 4. Live Persistent WebView (YouTube inline video, full cookies, smooth multi-tab swapping!)
             PersistentWebViewHost(webView: tab.webView)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(4)
+                .padding(3)
         }
     }
 

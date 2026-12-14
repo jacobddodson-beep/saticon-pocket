@@ -630,8 +630,8 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
         .s{font-size:10px;color:#98c2b4;text-align:center;line-height:1.55;max-width:280px;}
         </style></head><body>
           <div class="ring"><div class="dot"></div></div>
-          <div class="t">DIR // BROADCAST PRODUCER</div>
-          <div class="s">Speak naturally about molecules, people, places, or vintage tech — visual plates will materialize here on the beat of your speech.</div>
+          <div class="t">VERDANT // VISUAL INDEX</div>
+          <div class="s">Speak naturally about molecules, people, places, or ideas — visual plates will materialize here on the beat of your speech.</div>
         </body></html>
         """
         stageWebView.loadHTMLString(html, baseURL: nil)
