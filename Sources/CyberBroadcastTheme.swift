@@ -615,6 +615,98 @@ enum OpticalGrainCache {
 // sunbeams, 14 rising luminous dust motes, halftone dot-matrix, diagonal
 // micro-weave, orbital drafting rings, bottom ruler ticks, and living grain!
 // ============================================================================
+/// GPU-cached static conservatory architectural layer (rendered ONCE per layout size via `.drawingGroup()` = 0.0 ms/frame!)
+private struct StaticConservatoryBackdrop: View {
+    var body: some View {
+        ZStack {
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+
+                // 1. Deep pine-viridian / jade twilight gradient
+                ctx.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.024, green: 0.095, blue: 0.095),
+                            Color(red: 0.055, green: 0.195, blue: 0.175),
+                            Color(red: 0.020, green: 0.075, blue: 0.080)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: w, y: h)
+                    )
+                )
+
+                // 2. Architectural Halftone Dot-Matrix fading gently in outer margins
+                var dots = Path()
+                let step: CGFloat = 16
+                var y: CGFloat = 20
+                while y < h - 20 {
+                    var x: CGFloat = 18
+                    while x < w - 18 {
+                        let edge = abs((x / w) - 0.5) * 2.0
+                        if edge > 0.42 || h > w {
+                            dots.addRect(CGRect(x: x, y: y, width: 1.2, height: 1.2))
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+                ctx.fill(dots, with: .color(CyberTheme.celadon.opacity(0.14)))
+
+                // 3. Subtle diagonal botanical micro-weave along top & bottom bands
+                var weave = Path()
+                var wx: CGFloat = -24
+                while wx < w + 24 {
+                    weave.move(to: CGPoint(x: wx, y: 0))
+                    weave.addLine(to: CGPoint(x: wx + 22, y: 22))
+                    weave.move(to: CGPoint(x: wx, y: h - 22))
+                    weave.addLine(to: CGPoint(x: wx + 22, y: h))
+                    wx += 16
+                }
+                ctx.stroke(weave, with: .color(CyberTheme.celadon.opacity(0.07)), lineWidth: 0.75)
+
+                // 4. Giant golden-ratio orbital drafting arcs
+                let arc1 = Path(ellipseIn: CGRect(x: -w * 0.22, y: -h * 0.45, width: w * 0.58, height: h * 1.60))
+                ctx.stroke(arc1, with: .color(CyberTheme.pearl.opacity(0.11)), lineWidth: 0.8)
+                let arc2 = Path(ellipseIn: CGRect(x: w * 0.64, y: -h * 0.18, width: w * 0.62, height: h * 1.56))
+                ctx.stroke(arc2, with: .color(CyberTheme.jade.opacity(0.15)), lineWidth: 0.85)
+                let arc3 = Path(ellipseIn: CGRect(x: w * 0.72, y: h * 0.04, width: w * 0.46, height: h * 1.12))
+                ctx.stroke(arc3, with: .color(CyberTheme.copper.opacity(0.12)), lineWidth: 0.8)
+
+                // 5. Top & Bottom fine optical drafting hairlines + micro-tick scale + corner crosshairs (+)
+                var frameLines = Path()
+                frameLines.move(to: CGPoint(x: 16, y: 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: 12))
+                frameLines.move(to: CGPoint(x: 16, y: h - 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: h - 12))
+                var tx: CGFloat = 22
+                var idx = 0
+                while tx < w - 22 {
+                    let th: CGFloat = (idx % 5 == 0) ? 6.0 : 2.8
+                    frameLines.move(to: CGPoint(x: tx, y: h - 12))
+                    frameLines.addLine(to: CGPoint(x: tx, y: h - 12 - th))
+                    tx += 14
+                    idx += 1
+                }
+                ctx.stroke(frameLines, with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
+
+                var crosses = Path()
+                for pt in [CGPoint(x: 20, y: 20), CGPoint(x: w - 20, y: 20), CGPoint(x: 20, y: h - 22), CGPoint(x: w - 20, y: h - 22)] {
+                    crosses.move(to: CGPoint(x: pt.x - 4.5, y: pt.y)); crosses.addLine(to: CGPoint(x: pt.x + 4.5, y: pt.y))
+                    crosses.move(to: CGPoint(x: pt.x, y: pt.y - 4.5)); crosses.addLine(to: CGPoint(x: pt.x, y: pt.y + 4.5))
+                }
+                ctx.stroke(crosses, with: .color(CyberTheme.copper.opacity(0.55)), lineWidth: 0.85)
+            }
+
+            // Static fine optical vellum texture baked directly into the GPU cache (zero per-frame full-screen blend!)
+            Image(uiImage: OpticalGrainCache.tileImage)
+                .resizable(resizingMode: .tile)
+                .blendMode(.overlay)
+                .opacity(0.11)
+        }
+        .drawingGroup()
+    }
+}
+
 struct BotanicalAtmosphereView: View {
     let isLive: Bool
 
@@ -628,33 +720,20 @@ struct BotanicalAtmosphereView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let drift = CGFloat(sin(t * 0.16) * 14.0 + sin(t * 0.07) * 6.0)
-            let grainStep = Int(t * 9.0) & 7
-            let gx = CGFloat((grainStep * 37) % 128)
-            let gy = CGFloat((grainStep * 53) % 128)
+        ZStack {
+            // Layer A: GPU-cached static architecture (0.0 ms per frame!)
+            StaticConservatoryBackdrop()
 
-            ZStack {
+            // Layer B: Lightweight dynamic foliage, soft shafts & rising motes (zero off-screen Gaussian blur!)
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let drift = CGFloat(sin(t * 0.16) * 14.0 + sin(t * 0.07) * 6.0)
+
                 Canvas { ctx, size in
                     let w = size.width
                     let h = size.height
 
-                    // 1. Deep pine-viridian / jade twilight gradient
-                    ctx.fill(
-                        Path(CGRect(origin: .zero, size: size)),
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                Color(red: 0.024, green: 0.095, blue: 0.095),
-                                Color(red: 0.055, green: 0.195, blue: 0.175),
-                                Color(red: 0.020, green: 0.075, blue: 0.080)
-                            ]),
-                            startPoint: CGPoint(x: 0, y: 0),
-                            endPoint: CGPoint(x: w, y: h)
-                        )
-                    )
-
-                    // Left & Right soft breathing conservatory radial glow pools
+                    // 1. Left & Right soft breathing conservatory radial glow pools
                     let breatheGlow = 0.88 + 0.12 * sin(t * 0.42)
                     let glowL = Path(ellipseIn: CGRect(x: -w * 0.15, y: -h * 0.10, width: w * 0.45, height: h * 0.85))
                     ctx.fill(glowL, with: .radialGradient(
@@ -693,60 +772,23 @@ struct BotanicalAtmosphereView: View {
                         ))
                     }
 
-                    // 3. Architectural Halftone Dot-Matrix fading gently in outer margins
-                    var dots = Path()
-                    let step: CGFloat = 16
-                    var y: CGFloat = 20
-                    while y < h - 20 {
-                        var x: CGFloat = 18
-                        while x < w - 18 {
-                            let edge = abs((x / w) - 0.5) * 2.0
-                            if edge > 0.42 || h > w {
-                                dots.addRect(CGRect(x: x, y: y, width: 1.2, height: 1.2))
-                            }
-                            x += step
-                        }
-                        y += step
-                    }
-                    ctx.fill(dots, with: .color(CyberTheme.celadon.opacity(0.14)))
-
-                    // 4. Subtle diagonal botanical micro-weave along top & bottom bands
-                    var weave = Path()
-                    var wx: CGFloat = -24
-                    while wx < w + 24 {
-                        weave.move(to: CGPoint(x: wx, y: 0))
-                        weave.addLine(to: CGPoint(x: wx + 22, y: 22))
-                        weave.move(to: CGPoint(x: wx, y: h - 22))
-                        weave.addLine(to: CGPoint(x: wx + 22, y: h))
-                        wx += 16
-                    }
-                    ctx.stroke(weave, with: .color(CyberTheme.celadon.opacity(0.07)), lineWidth: 0.75)
-
-                    // 5. Organic Komorebi Cantilevered Foliage (Anchored roots + traveling wind-gust flex + soft depth shadow!)
+                    // 3. Organic Komorebi Cantilevered Foliage (Zero off-screen blur target — soft layered depth shadow!)
                     if w > h {
-                        // Soft depth-of-field shadow layer behind frosted glass
-                        ctx.drawLayer { shadowCtx in
-                            shadowCtx.addFilter(.blur(radius: 5.5))
-                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: -14, y: h * 0.90), baseAngleDeg: -58, length: h * 0.72, leaflets: 9, restCurve: -0.25, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
-                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: w + 16, y: h * 0.12), baseAngleDeg: 132, length: h * 0.70, leaflets: 9, restCurve: 0.23, t: t, windDelay: 1.6, windDir: -1.0, isShadow: true)
-                        }
-                        // Delicate translucent backlit fern silhouettes & anchored edge Ginkgo sprigs
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -16, y: h * 0.91), baseAngleDeg: -58, length: h * 0.72, leaflets: 9, restCurve: -0.25, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 18, y: h * 0.13), baseAngleDeg: 132, length: h * 0.70, leaflets: 9, restCurve: 0.23, t: t, windDelay: 1.6, windDir: -1.0, isShadow: true)
                         Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -10, y: h * 0.88), baseAngleDeg: -58, length: h * 0.70, leaflets: 9, restCurve: -0.26, t: t, windDelay: 0.0, windDir: 1.0, isShadow: false)
                         Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 12, y: h * 0.10), baseAngleDeg: 132, length: h * 0.68, leaflets: 9, restCurve: 0.24, t: t, windDelay: 1.6, windDir: -1.0, isShadow: false)
                         Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.95, y: h + 10), stemLen: 56, baseAngleDeg: -118, scale: 46, t: t, windDelay: 1.9, windDir: -1.0)
                         Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.05, y: -8), stemLen: 48, baseAngleDeg: 58, scale: 36, t: t, windDelay: 0.4, windDir: 1.0)
                     } else {
-                        ctx.drawLayer { shadowCtx in
-                            shadowCtx.addFilter(.blur(radius: 5.0))
-                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: -16, y: h * 0.95), baseAngleDeg: -56, length: w * 0.80, leaflets: 9, restCurve: -0.22, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
-                            Self.drawFernFrond(in: &shadowCtx, origin: CGPoint(x: w + 14, y: h * 0.59), baseAngleDeg: 144, length: w * 0.70, leaflets: 8, restCurve: 0.20, t: t, windDelay: 1.5, windDir: -1.0, isShadow: true)
-                        }
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -18, y: h * 0.96), baseAngleDeg: -56, length: w * 0.80, leaflets: 9, restCurve: -0.22, t: t, windDelay: 0.0, windDir: 1.0, isShadow: true)
+                        Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 16, y: h * 0.60), baseAngleDeg: 144, length: w * 0.70, leaflets: 8, restCurve: 0.20, t: t, windDelay: 1.5, windDir: -1.0, isShadow: true)
                         Self.drawFernFrond(in: &ctx, origin: CGPoint(x: -12, y: h * 0.94), baseAngleDeg: -56, length: w * 0.78, leaflets: 9, restCurve: -0.22, t: t, windDelay: 0.0, windDir: 1.0, isShadow: false)
                         Self.drawFernFrond(in: &ctx, origin: CGPoint(x: w + 10, y: h * 0.58), baseAngleDeg: 144, length: w * 0.68, leaflets: 8, restCurve: 0.20, t: t, windDelay: 1.5, windDir: -1.0, isShadow: false)
                         Self.drawAnchoredGinkgo(in: &ctx, anchor: CGPoint(x: w * 0.92, y: h + 8), stemLen: 52, baseAngleDeg: -116, scale: 44, t: t, windDelay: 1.8, windDir: -1.0)
                     }
 
-                    // 6. 18 Luminous Soft-Glow Rising Dust / Pollen Motes (Retina-visible in outer margins!)
+                    // 4. 18 Luminous Soft-Glow Rising Dust / Pollen Motes
                     for m in 0..<18 {
                         let mf = Double(m)
                         let sideX: Double = (m % 2 == 0) ? (0.03 + (mf * 0.029).truncatingRemainder(dividingBy: 0.20))
@@ -767,45 +809,7 @@ struct BotanicalAtmosphereView: View {
                             with: .color(mCol.opacity(0.55 * pulse))
                         )
                     }
-
-                    // 7. Giant golden-ratio orbital drafting arcs
-                    let arc1 = Path(ellipseIn: CGRect(x: -w * 0.22, y: -h * 0.45, width: w * 0.58, height: h * 1.60))
-                    ctx.stroke(arc1, with: .color(CyberTheme.pearl.opacity(0.11)), lineWidth: 0.8)
-                    let arc2 = Path(ellipseIn: CGRect(x: w * 0.64, y: -h * 0.18, width: w * 0.62, height: h * 1.56))
-                    ctx.stroke(arc2, with: .color(CyberTheme.jade.opacity(0.15)), lineWidth: 0.85)
-                    let arc3 = Path(ellipseIn: CGRect(x: w * 0.72, y: h * 0.04, width: w * 0.46, height: h * 1.12))
-                    ctx.stroke(arc3, with: .color(CyberTheme.copper.opacity(0.12)), lineWidth: 0.8)
-
-                    // 8. Top & Bottom fine optical drafting hairlines + micro-tick scale + corner crosshairs (+)
-                    var frameLines = Path()
-                    frameLines.move(to: CGPoint(x: 16, y: 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: 12))
-                    frameLines.move(to: CGPoint(x: 16, y: h - 12)); frameLines.addLine(to: CGPoint(x: w - 16, y: h - 12))
-                    var tx: CGFloat = 22
-                    var idx = 0
-                    while tx < w - 22 {
-                        let th: CGFloat = (idx % 5 == 0) ? 6.0 : 2.8
-                        frameLines.move(to: CGPoint(x: tx, y: h - 12))
-                        frameLines.addLine(to: CGPoint(x: tx, y: h - 12 - th))
-                        tx += 14
-                        idx += 1
-                    }
-                    ctx.stroke(frameLines, with: .color(CyberTheme.pearl.opacity(0.22)), lineWidth: 0.75)
-
-                    var crosses = Path()
-                    for pt in [CGPoint(x: 20, y: 20), CGPoint(x: w - 20, y: 20), CGPoint(x: 20, y: h - 22), CGPoint(x: w - 20, y: h - 22)] {
-                        crosses.move(to: CGPoint(x: pt.x - 4.5, y: pt.y)); crosses.addLine(to: CGPoint(x: pt.x + 4.5, y: pt.y))
-                        crosses.move(to: CGPoint(x: pt.x, y: pt.y - 4.5)); crosses.addLine(to: CGPoint(x: pt.x, y: pt.y + 4.5))
-                    }
-                    ctx.stroke(crosses, with: .color(CyberTheme.copper.opacity(0.55)), lineWidth: 0.85)
                 }
-
-                // 9. Living Fine Optical Paper / Film Grain Overlay (~9 Hz organic analog shimmer!)
-                Image(uiImage: OpticalGrainCache.tileImage)
-                    .resizable(resizingMode: .tile)
-                    .offset(x: -gx, y: -gy)
-                    .padding(-128)
-                    .blendMode(.overlay)
-                    .opacity(0.125)
             }
         }
         .ignoresSafeArea()

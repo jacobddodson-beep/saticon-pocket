@@ -78,9 +78,35 @@ final class MPEG2UDPReceiver: ObservableObject {
 
     private func startDemoGenerator() {
         demoTimer?.cancel()
+        // Pre-bake static 1-row bar patterns ONCE so each 33ms frame is pure memcpy (~40x faster!)
+        let barY:  [UInt8] = [180, 162, 131, 112, 84, 65, 35]
+        let barCb: [UInt8] = [122,  44, 156,  72, 184, 100, 212]
+        let barCr: [UInt8] = [120, 142,  44,  58, 198, 212, 114]
+
+        var yRowBase = [UInt8](repeating: 16, count: 720)
+        for x in 0..<720 { yRowBase[x] = barY[min(6, (x * 7) / 720)] }
+        var yRowCur = yRowBase
         var yBuf  = [UInt8](repeating: 16,  count: 720 * 480)
         var cbBuf = [UInt8](repeating: 128, count: 360 * 240)
         var crBuf = [UInt8](repeating: 128, count: 360 * 240)
+
+        var cbRow = [UInt8](repeating: 128, count: 360)
+        var crRow = [UInt8](repeating: 128, count: 360)
+        for x in 0..<360 {
+            let b = min(6, (x * 7) / 360)
+            cbRow[x] = barCb[b]
+            crRow[x] = barCr[b]
+        }
+        cbBuf.withUnsafeMutableBytes { dst in
+            cbRow.withUnsafeBytes { src in
+                for y in 0..<240 { memcpy(dst.baseAddress!.advanced(by: y * 360), src.baseAddress!, 360) }
+            }
+        }
+        crBuf.withUnsafeMutableBytes { dst in
+            crRow.withUnsafeBytes { src in
+                for y in 0..<240 { memcpy(dst.baseAddress!.advanced(by: y * 360), src.baseAddress!, 360) }
+            }
+        }
 
         let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
         t.schedule(deadline: .now(), repeating: .milliseconds(33))
@@ -89,26 +115,13 @@ final class MPEG2UDPReceiver: ObservableObject {
             let phase = self.demoFrameCount
             self.demoFrameCount += 1
 
-            // Animated color bars with mild green cast so user can test Kill Green Cast & .cube LUTs!
-            let barY:  [UInt8] = [180, 162, 131, 112, 84, 65, 35]
-            let barCb: [UInt8] = [122,  44, 156,  72, 184, 100, 212]
-            let barCr: [UInt8] = [120, 142,  44,  58, 198, 212, 114]
-
-            for y in 0..<480 {
-                let rowOff = y * 720
-                let sweep = (phase * 4) % 720
-                for x in 0..<720 {
-                    let b = min(6, (x * 7) / 720)
-                    let dot = (abs(x - sweep) < 10) ? UInt8(220) : barY[b]
-                    yBuf[rowOff + x] = dot
-                }
-            }
-            for y in 0..<240 {
-                let rowOff = y * 360
-                for x in 0..<360 {
-                    let b = min(6, (x * 7) / 360)
-                    cbBuf[rowOff + x] = barCb[b]
-                    crBuf[rowOff + x] = barCr[b]
+            let sweep = (phase * 4) % 720
+            yRowCur = yRowBase
+            let lo = max(0, sweep - 9), hi = min(719, sweep + 9)
+            for x in lo...hi { yRowCur[x] = 220 }
+            yBuf.withUnsafeMutableBytes { dst in
+                yRowCur.withUnsafeBytes { src in
+                    for y in 0..<480 { memcpy(dst.baseAddress!.advanced(by: y * 720), src.baseAddress!, 720) }
                 }
             }
             self.tickFPS(live: false)

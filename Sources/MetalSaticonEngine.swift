@@ -130,6 +130,7 @@ final class MetalSaticonEngine {
     private var browserTex: MTLTexture?
     private var browserTexW: Int = 0
     private var browserTexH: Int = 0
+    private var browserRawScratch: [UInt8] = []
     private var tubeIntermediateTex: MTLTexture?
 
     private var lut: CubeLUTLoader.LoadedLUT
@@ -233,10 +234,13 @@ final class MetalSaticonEngine {
         guard w > 8, h > 8 else { return }
 
         let bpr = w * 4
-        var raw = [UInt8](repeating: 0, count: bpr * h)
+        let needed = bpr * h
+        if browserRawScratch.count < needed {
+            browserRawScratch = [UInt8](repeating: 0, count: needed)
+        }
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else {
+        guard let ctx = CGContext(data: &browserRawScratch, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else {
             return
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
@@ -247,7 +251,7 @@ final class MetalSaticonEngine {
             browserTexW = w
             browserTexH = h
         }
-        browserTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
+        browserTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: browserRawScratch, bytesPerRow: bpr)
         browserLock.unlock()
     }
 
@@ -495,6 +499,8 @@ final class MetalSaticonEngine {
         }
 
         var outputs: [FieldOutput] = []
+        var pendingCmds: [MTLCommandBuffer] = []
+        var retainedCvTexs: [CVMetalTexture] = []
         var syncField0SpanCvTex: CVMetalTexture? = nil
         var syncField0SpanMtlTex: MTLTexture? = nil
 
@@ -626,43 +632,48 @@ final class MetalSaticonEngine {
                     blit.endEncoding()
                 }
 
-                cmdField.commit()
-                cmdField.waitUntilCompleted()
-
-                // Now GPU export is guaranteed finished -> dispatch CoreML completely off the 59.94p render thread!
+                // Pipeline Field 0 & Field 1 back-to-back on A19 Pro GPU (zero mid-frame CPU wait bubble!)
+                // Kick background CoreML SPAN via GPU completion handler the exact instant Field 0 finishes!
                 if let wSlot = kickWriteSlot {
                     let inPB = spanInPBs[wSlot]
-                    neuralQueue.async { [weak self] in
+                    cmdField.addCompletedHandler { [weak self] _ in
                         guard let self = self else { return }
-                        var newCv: CVMetalTexture? = nil
-                        var newMtl: MTLTexture? = nil
-                        if let outPB = self.spanEngine.upscale(pixelBuffer: inPB, slot: wSlot),
-                           let tCache = self.textureCache {
-                            let sW = CVPixelBufferGetWidth(outPB)
-                            let sH = CVPixelBufferGetHeight(outPB)
-                            CVMetalTextureCacheCreateTextureFromImage(
-                                kCFAllocatorDefault, tCache, outPB, nil, .bgra8Unorm, sW, sH, 0, &newCv
-                            )
-                            if let c = newCv { newMtl = CVMetalTextureGetTexture(c) }
+                        self.neuralQueue.async { [weak self] in
+                            guard let self = self else { return }
+                            var newCv: CVMetalTexture? = nil
+                            var newMtl: MTLTexture? = nil
+                            if let outPB = self.spanEngine.upscale(pixelBuffer: inPB, slot: wSlot),
+                               let tCache = self.textureCache {
+                                let sW = CVPixelBufferGetWidth(outPB)
+                                let sH = CVPixelBufferGetHeight(outPB)
+                                CVMetalTextureCacheCreateTextureFromImage(
+                                    kCFAllocatorDefault, tCache, outPB, nil, .bgra8Unorm, sW, sH, 0, &newCv
+                                )
+                                if let c = newCv { newMtl = CVMetalTextureGetTexture(c) }
+                            }
+                            self.neuralLock.lock()
+                            if let c = newCv, let m = newMtl {
+                                self.readySpanCvTexs[wSlot] = c
+                                self.readySpanMtlTexs[wSlot] = m
+                                self.activeSpanSlot = wSlot
+                                self.hasReadySpan = true
+                            }
+                            self.isNeuralBusy = false
+                            self.asyncNeuralCounter += 1
+                            let now = CFAbsoluteTimeGetCurrent()
+                            if now - self.asyncNeuralStart >= 1.0 {
+                                self.asyncNeuralHz = Double(self.asyncNeuralCounter) / (now - self.asyncNeuralStart)
+                                self.asyncNeuralCounter = 0
+                                self.asyncNeuralStart = now
+                            }
+                            self.neuralLock.unlock()
                         }
-                        self.neuralLock.lock()
-                        if let c = newCv, let m = newMtl {
-                            self.readySpanCvTexs[wSlot] = c
-                            self.readySpanMtlTexs[wSlot] = m
-                            self.activeSpanSlot = wSlot
-                            self.hasReadySpan = true
-                        }
-                        self.isNeuralBusy = false
-                        self.asyncNeuralCounter += 1
-                        let now = CFAbsoluteTimeGetCurrent()
-                        if now - self.asyncNeuralStart >= 1.0 {
-                            self.asyncNeuralHz = Double(self.asyncNeuralCounter) / (now - self.asyncNeuralStart)
-                            self.asyncNeuralCounter = 0
-                            self.asyncNeuralStart = now
-                        }
-                        self.neuralLock.unlock()
                     }
                 }
+                cmdField.commit()
+                pendingCmds.append(cmdField)
+                retainedCvTexs.append(metalCvTex)
+                if let lt = localTubeCvTex { retainedCvTexs.append(lt) }
             } else {
                 // =========================================================================
                 // SYNC PATH (SPAN OFF, Sync 30p, or Benchmark Force 60p)
@@ -778,13 +789,17 @@ final class MetalSaticonEngine {
                         enc.endEncoding()
                     }
                     cmdField.commit()
-                    cmdField.waitUntilCompleted()
+                    pendingCmds.append(cmdField)
+                    retainedCvTexs.append(metalCvTex)
+                    if let lt = localTubeCvTex { retainedCvTexs.append(lt) }
                 }
             }
 
-            _ = localTubeCvTex
             outputs.append(FieldOutput(program: pixelBuffer, localTube: localTubePB))
         }
+        // Wait ONCE on the final pipelined field command buffer (overlaps Field 0 + Field 1 GPU work seamlessly!)
+        pendingCmds.last?.waitUntilCompleted()
+        _ = retainedCvTexs
         _ = syncField0SpanCvTex
 
         return outputs

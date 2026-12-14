@@ -22,6 +22,9 @@ final class YouTubeLiveManager: ObservableObject {
     private var startWallTime: CFTimeInterval = 0
     private var lastPtsTicks: Int64 = -1
     private var lastAudioPtsTicks: Int64 = -1
+    private var cachedFmtDesc: CMVideoFormatDescription?
+    private var cachedFmtW: Int = 0
+    private var cachedFmtH: Int = 0
     private let lock = NSLock()
     #if canImport(HaishinKit)
     private var connection: RTMPConnection?
@@ -75,10 +78,18 @@ final class YouTubeLiveManager: ObservableObject {
         guard isStreaming else { return }
         #if canImport(HaishinKit)
         guard let st = stream else { return }
-        var fmtDesc: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &fmtDesc
-        ) == noErr, let desc = fmtDesc else { return }
+        let pbW = CVPixelBufferGetWidth(pixelBuffer)
+        let pbH = CVPixelBufferGetHeight(pixelBuffer)
+        if cachedFmtDesc == nil || cachedFmtW != pbW || cachedFmtH != pbH {
+            var newDesc: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &newDesc
+            ) == noErr, let created = newDesc else { return }
+            cachedFmtDesc = created
+            cachedFmtW = pbW
+            cachedFmtH = pbH
+        }
+        guard let desc = cachedFmtDesc else { return }
 
         let now = CACurrentMediaTime()
         if startWallTime == 0 {
