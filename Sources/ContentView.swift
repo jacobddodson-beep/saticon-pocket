@@ -583,7 +583,7 @@ struct ContentView: View {
     @State private var openModule: RigModule? = nil
     @State private var liveTab: LiveDeskTab = .tube
     @State private var camSubOpen: Bool = false
-    @State private var landscapeBladeRatio: CGFloat = 0.34  // Saticon-hero default! Draggable 0.27..0.58
+    @State private var landscapeBladeRatio: CGFloat = 0.46  // Generous big tab workspace! Cycles 0.46 <-> 0.58 <-> 0.80
     @State private var portraitFeedRatio: CGFloat = 0.36    // Almost edge-to-edge 4:3! Draggable 0.22..0.44
     @State private var isDraggingSplit: Bool = false
     @State private var rotationSweepPhase: CGFloat = -1.0
@@ -640,7 +640,7 @@ struct ContentView: View {
 
                     Group {
                         if isLandscape {
-                            landscapeOpticalLayout(size: geo.size)
+                            landscapeOpticalLayout(size: geo.size, trailingSafe: geo.safeAreaInsets.trailing)
                                 .transition(.opacity.combined(with: .scale(scale: 0.985)))
                         } else {
                             portraitOpticalLayout(size: geo.size)
@@ -1034,17 +1034,18 @@ struct ContentView: View {
     // tabs collapses the right portal blade into the spinning Astrolabe wheel
     // and re-expands the new tab right back out of it while the feed NEVER shrinks!
     // ========================================================================
-    private func landscapeOpticalLayout(size: CGSize) -> some View {
+    private func landscapeOpticalLayout(size: CGSize, trailingSafe: CGFloat) -> some View {
         let hasBlade = hasAnyBladeOpen
+        let fullW = size.width + max(0, trailingSafe - 12)
         let rightPortalW: CGFloat = {
             if hasBlade || showFieldGuide {
                 if isContentBladeOpen && !showFieldGuide {
-                    let maxW = studio.isFeedRevealed ? (size.width * 0.62) : (size.width * 0.82)
-                    return min(max(size.width * landscapeBladeRatio, 260), maxW)
+                    let maxW = studio.isFeedRevealed ? (fullW * 0.64) : (fullW * 0.86)
+                    return min(max(fullW * landscapeBladeRatio, 350), maxW)
                 }
-                return min(max(size.width * 0.34, 248), 326)
+                return min(max(fullW * 0.45, 325), fullW * 0.54)
             }
-            return min(max(size.width * 0.24, 170), 220)
+            return min(max(fullW * 0.25, 210), 240)
         }()
 
         return HStack(spacing: 0) {
@@ -1053,7 +1054,7 @@ struct ContentView: View {
                 landscapeVerticalSpine
                     .frame(width: 64)
                     .padding(.vertical, 12)
-                    .padding(.leading, 10)
+                    .padding(.leading, 8)
 
                 if spineMode == .live && camSubOpen {
                     landscapeCamSubSpine
@@ -1063,31 +1064,31 @@ struct ContentView: View {
                 }
             }
 
-            // CENTER: LOCKED PEAK 4:3 SATICON FEED (exact iconic size & generous viridian margin!)
-            Spacer(minLength: 6)
+            // CENTER: LOCKED 4:3 SATICON FEED (sits cleanly left-of-center when a wide tab blade is open!)
+            Spacer(minLength: hasBlade ? 4 : 8)
             unclutteredViewfinder(isLandscape: true)
                 .aspectRatio(feedAspect, contentMode: .fit)
                 .frame(maxHeight: size.height * 0.80)
                 .matchedGeometryEffect(id: "saticon_viewfinder", in: opticalSpace)
-                .padding(.vertical, 14)
-            Spacer(minLength: 6)
+                .padding(.vertical, 12)
+            Spacer(minLength: hasBlade ? 6 : 8)
 
-            // RIGHT WING: SPINNING ASTROLABE BLACK-HOLE PORTAL (Active Tab Blade collapses into & expands out of this wheel!)
-            ZStack {
-                // Resting Iconic Spinning Astrolabe & Telemetry (always anchored underneath as the portal singularity!)
+            // RIGHT WING: FIXED-SIZE SPINNING ASTROLABE PORTAL + GENEROUS FULL-REACH TAB BLADE!
+            ZStack(alignment: .trailing) {
+                // Resting Spinning Astrolabe & Telemetry — pinned at constant width & constant 134pt wheel size (NEVER shrinks!)
                 landscapeRightAstrolabeWing(compact: false)
+                    .frame(width: 210)
                     .opacity((hasBlade || showFieldGuide) ? (0.14 + 0.86 * Double(vortexBoost)) : 1.0)
-                    .scaleEffect(1.0 + vortexBoost * 0.08)
                     .padding(.vertical, 12)
-                    .padding(.trailing, 12)
+                    .padding(.trailing, 14)
 
-                // Active Audience Tab Blade (DIR / WEB1 / WEB2 / CHAT / LOG) OR Backstage ◇ CAM Blade
+                // Active Audience Tab Blade (DIR / NET / CHAT / LOG) OR Backstage ◇ CAM Blade
                 if hasBlade && !showFieldGuide {
                     activeBladeView
                         .scaleEffect(x: portalScaleX, y: portalScaleY, anchor: .center)
                         .rotationEffect(.degrees(portalTwist))
                         .opacity(portalOpacity)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 8)
                         .padding(.trailing, 12)
                 }
 
@@ -1098,7 +1099,7 @@ struct ContentView: View {
                             showFieldGuide = false
                         }
                     }
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 8)
                     .padding(.trailing, 12)
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
@@ -1106,6 +1107,7 @@ struct ContentView: View {
             .frame(width: rightPortalW)
             .animation(.spring(response: 0.36, dampingFraction: 0.84), value: hasBlade)
         }
+        .ignoresSafeArea(.container, edges: .trailing)
     }
 
     /// Private backstage copper sub-diamond strip revealed when ◇ CAM is tapped in LIVE OS mode!
@@ -1154,7 +1156,7 @@ struct ContentView: View {
                         Circle()
                             .fill(spineMode == .live ? CyberTheme.mint : CyberTheme.copper)
                             .frame(width: 5, height: 5)
-                        Text(spineMode == .live ? "VERDANT" : "RIG")
+                        Text(spineMode == .live ? "SATICON" : "RIG")
                             .font(.system(size: 8, weight: .black, design: .monospaced))
                             .foregroundColor(spineMode == .live ? CyberTheme.mint : CyberTheme.copperGlow)
                     }
@@ -1261,18 +1263,9 @@ struct ContentView: View {
         }
     }
 
-    /// Serene Right Dark Wing: Whispered giant '83' + Kinetic 360° Saticon Astrolabe + minimal floating type!
+    /// Serene Right Dark Wing: Constant-size Kinetic 360° Saticon Astrolabe + minimal floating type!
     private func landscapeRightAstrolabeWing(compact: Bool) -> some View {
         ZStack {
-            // Whispered giant architectural '83' floating behind telemetry
-            if !compact {
-                Text("83")
-                    .font(.system(size: 108, weight: .ultraLight))
-                    .foregroundColor(CyberTheme.celadon.opacity(0.08))
-                    .offset(x: 4, y: -56)
-                    .allowsHitTesting(false)
-            }
-
             VStack(alignment: .leading, spacing: 6) {
                 // Whisper-clean top typography (NO heavy pill boxes!)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -1305,7 +1298,7 @@ struct ContentView: View {
 
                 Spacer(minLength: 2)
 
-                // Kinetic 360° Saticon Pickup Tube Deflection Astrolabe (Audio-Reactive + Black-Hole Vortex!)
+                // Kinetic 360° Saticon Astrolabe (Fixed 134pt size — NEVER shrinks when returning to feed!)
                 AudioReactiveAstrolabeHost(
                     meters: studio.audio.meters,
                     reactiveEnabled: studio.audio.params.reactiveAstrolabe,
@@ -1314,7 +1307,7 @@ struct ContentView: View {
                     accent: studio.uniforms.spanEnabled != 0 ? CyberTheme.jade : CyberTheme.copper,
                     vortexIntensity: vortexBoost
                 )
-                .frame(width: compact ? 84 : 126, height: compact ? 84 : 126)
+                .frame(width: 134, height: 134)
                 .frame(maxWidth: .infinity)
 
                 if studio.recorder.isRecording {
@@ -1334,7 +1327,7 @@ struct ContentView: View {
                 Spacer(minLength: 2)
 
                 if !compact {
-                    Text("VERDANT // 02")
+                    Text("SATICON // OS")
                         .font(.system(size: 7.5, design: .monospaced))
                         .foregroundColor(CyberTheme.pearl.opacity(0.48))
                 }
@@ -1519,12 +1512,12 @@ struct ContentView: View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("VERDANT")
+                    Text("SATICON")
                         .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
                         .tracking(1.6)
                         .foregroundColor(CyberTheme.copperGlow)
 
-                    // 1-Tap RIG <-> VERDANT Mode Toggle
+                    // 1-Tap RIG <-> SATICON Mode Toggle
                     Button(action: { toggleSpineMode() }) {
                         Text(spineMode == .live ? "OS" : "RIG")
                             .font(.system(size: 7.5, weight: .black, design: .monospaced))
@@ -1691,7 +1684,7 @@ struct ContentView: View {
                 .frame(width: 96, height: 96)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("VERDANT BUS // READY")
+                    Text("SATICON // READY")
                         .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
                         .tracking(0.8)
                         .foregroundColor(CyberTheme.copperGlow)
@@ -2382,7 +2375,7 @@ struct ContentView: View {
                 }
             case .net:
                 ChamferedGlassBlade(
-                    code: "VERDANT // NET (\(studio.browser.tabs.count))",
+                    code: "SATICON // NET (\(studio.browser.tabs.count))",
                     title: studio.browser.activeTab.shortTabTitle,
                     accent: studio.broadcastMode.isOnAir ? CyberTheme.tally : CyberTheme.jade,
                     onClose: { closeActiveBlade() }
@@ -2795,19 +2788,19 @@ struct ContentView: View {
                         }
                     }
 
-                    // 1-Tap Local Width Cycle: COMPACT (34%) <-> WIDE (56%) <-> FULL (78% when feed hidden!)
+                    // 1-Tap Local Width Cycle: BIG DEFAULT (46%) <-> WIDE (58%) <-> FULL (80% when feed hidden!)
                     Button(action: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            if landscapeBladeRatio < 0.45 {
-                                landscapeBladeRatio = 0.56
-                            } else if !studio.isFeedRevealed && landscapeBladeRatio < 0.70 {
-                                landscapeBladeRatio = 0.78
+                            if landscapeBladeRatio < 0.52 {
+                                landscapeBladeRatio = 0.58
+                            } else if !studio.isFeedRevealed && landscapeBladeRatio < 0.72 {
+                                landscapeBladeRatio = 0.80
                             } else {
-                                landscapeBladeRatio = 0.34
+                                landscapeBladeRatio = 0.46
                             }
                         }
                     }) {
-                        Text(landscapeBladeRatio > 0.65 ? "⇄ SLIM" : (landscapeBladeRatio > 0.45 ? "⇄ STD" : "⇄ WIDE"))
+                        Text(landscapeBladeRatio > 0.68 ? "⇄ STD" : (landscapeBladeRatio > 0.52 ? "⇄ FULL" : "⇄ WIDE"))
                             .font(.system(size: 7.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.copperGlow)
                             .padding(.horizontal, 5.5).padding(.vertical, 3.5)

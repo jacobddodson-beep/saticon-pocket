@@ -141,7 +141,7 @@ final class WebTabSession: NSObject, ObservableObject, Identifiable, WKNavigatio
     func loadVerdantStartPortal() {
         hasLoadedInitial = true
         urlInput = ""
-        currentTitle = "VERDANT // NET"
+        currentTitle = "SATICON // NET"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
         <style>
@@ -163,7 +163,7 @@ final class WebTabSession: NSObject, ObservableObject, Identifiable, WKNavigatio
         .td{font-size:9px;color:#98c2b4;}
         .ft{margin-top:16px;font-size:8.5px;color:#6e968a;letter-spacing:1px;text-align:center;}
         </style></head><body>
-          <div class="hdr"><div class="brand">VERDANT // NET</div><div class="tag">OPEN TERMINAL</div></div>
+          <div class="hdr"><div class="brand">SATICON // NET</div><div class="tag">OPEN TERMINAL</div></div>
           <form onsubmit="event.preventDefault();var q=document.getElementById('q').value.trim();if(!q)return;if(q.indexOf('.')>-1&&q.indexOf(' ')===-1){location.href=q.startsWith('http')?q:'https://'+q;}else{location.href='https://www.google.com/search?q='+encodeURIComponent(q);}">
             <input id="q" type="text" placeholder="Search Google or enter any URL..." autocomplete="off" autocapitalize="none" />
             <button type="submit">GO</button>
@@ -178,7 +178,7 @@ final class WebTabSession: NSObject, ObservableObject, Identifiable, WKNavigatio
             <a class="tile" href="https://pubchem.ncbi.nlm.nih.gov"><span class="tk">07 // CHEM</span><span class="tn">PUBCHEM</span><span class="td">Molecular database</span></a>
             <a class="tile" href="https://news.ycombinator.com"><span class="tk">08 // WIRE</span><span class="tn">HACKER NEWS</span><span class="td">Tech & culture links</span></a>
           </div>
-          <div class="ft">VERDANT OS // FULL WEB & MEDIA RUNTIME</div>
+          <div class="ft">SATICON // FULL WEB & MEDIA RUNTIME</div>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)
@@ -387,7 +387,7 @@ final class InUniverseBrowserModel: ObservableObject {
 
     var activeTab: WebTabSession {
         if tabs.isEmpty {
-            let fresh = makeTab(title: "VERDANT // NET", url: nil)
+            let fresh = makeTab(title: "SATICON // NET", url: nil)
             tabs = [fresh]
             activeTabIndex = 0
             return fresh
@@ -397,10 +397,10 @@ final class InUniverseBrowserModel: ObservableObject {
 
     init() {
         self.logPadText = UserDefaults.standard.string(forKey: "saticon_log_pad_v1")
-            ?? "// VERDANT — NIGHT DESK LOG\n• Camera: 1983 Hitachi VK-C830\n• Bridge: Sony VRD-MC3 (USB-C NCM)\n• Notes: "
+            ?? "// SATICON — STREAM LOG\n• Notes: "
 
         let t1 = makeTab(title: "YOUTUBE", url: "https://m.youtube.com")
-        let t2 = makeTab(title: "VERDANT // NET", url: nil)
+        let t2 = makeTab(title: "SATICON // NET", url: nil)
         self.tabs = [t1, t2]
         self.activeTabIndex = 0
     }
@@ -423,7 +423,7 @@ final class InUniverseBrowserModel: ObservableObject {
         if tabs.count >= 10, let oldest = tabs.first {
             closeTab(id: oldest.id, playSFX: false)
         }
-        let label = title ?? (url == nil ? "VERDANT // NET" : "LOADING…")
+        let label = title ?? (url == nil ? "SATICON // NET" : "LOADING…")
         let tab = makeTab(title: label, url: url)
         tabs.append(tab)
         if select {
@@ -442,7 +442,7 @@ final class InUniverseBrowserModel: ObservableObject {
         tabCancellables.removeValue(forKey: removed.id)
 
         if tabs.isEmpty {
-            let fresh = makeTab(title: "VERDANT // NET", url: nil)
+            let fresh = makeTab(title: "SATICON // NET", url: nil)
             tabs = [fresh]
             activeTabIndex = 0
             fresh.ensureInitialLoad()

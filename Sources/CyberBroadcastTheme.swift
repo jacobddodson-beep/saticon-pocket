@@ -38,9 +38,9 @@ enum SpineMode: Int {
     case live = 1
 }
 
-/// Content & browsing destinations along the diamond spine in VERDANT mode.
+/// Content & browsing destinations along the diamond spine in SATICON mode.
 enum LiveDeskTab: String, CaseIterable, Identifiable {
-    case tube = "FEED"
+    case tube = "TUBE"
     case dir  = "DIR"
     case net  = "NET"
     case chat = "CHAT"
@@ -127,15 +127,15 @@ struct FieldNote: Equatable {
 
 enum SaticonFieldGuide {
     static let overview = FieldNote(
-        code: "VERDANT // 02",
-        title: "VERDANT OS",
-        summary: "Nocturnal botanical broadcast terminal & open web OS bridging your 1983 tube camera via custom USB-C Ethernet into real-time Metal & A19 Pro processing.",
+        code: "SATICON // OS",
+        title: "SATICON",
+        summary: "Self-contained botanical broadcast terminal & open multi-tab web OS with real-time Metal signal processing and live YouTube streaming.",
         bullets: [
             "Open NET to watch YouTube, search & add/close tabs",
-            "Pinch 4:3 feed up to 4× to check focus",
-            "Flip TUBE+WEB to composite your browser live on air"
+            "Pinch the 4:3 feed up to 4× to inspect",
+            "Flip TUBE+WEB to share your browser live on air"
         ],
-        nodes: ["OPTIC", "VERDANT", "ON-AIR"],
+        nodes: ["SIGNAL", "SATICON", "ON-AIR"],
         symbols: ["◎", "◈", "✦"]
     )
 
@@ -205,9 +205,9 @@ enum SaticonFieldGuide {
     )
 
     static let catNet = FieldNote(
-        code: "VERDANT // NET",
+        code: "SATICON // NET",
         title: "MULTI-TAB WEB OS",
-        summary: "Full in-universe browser inside VERDANT. Watch YouTube inline with sound, search the web, add (+) or close (×) tabs, switch Desktop/Mobile views, and flip TUBE+WEB to share live on stream!",
+        summary: "Full in-universe browser inside SATICON. Watch YouTube inline with sound, search the web, add (+) or close (×) tabs, switch Desktop/Mobile views, and flip TUBE+WEB to share live on stream!",
         bullets: [
             "Tap + to add tabs, × to close (stops media cleanly)",
             "DESK switches mobile <-> desktop layouts",
@@ -966,7 +966,7 @@ struct SaticonAstrolabeView: View {
 
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                let r = min(size.width, size.height) * (0.38 + 0.025 * voiceBoost - 0.04 * CGFloat(v))
+                let r = min(size.width, size.height) * (0.38 + 0.025 * voiceBoost)
 
                 // Black-Hole Event-Horizon Gravitational Shockwave Ring during tab collapse/re-expansion!
                 if v > 0.02 {
@@ -1666,7 +1666,7 @@ struct EditorialSpecPlate: View {
 
                     Spacer(minLength: 4)
 
-                    Text("VERDANT // OPTICAL BROADCAST OS")
+                    Text("SATICON // OS")
                         .font(.system(size: 8, design: .monospaced))
                         .foregroundColor(CyberTheme.celadon.opacity(0.42))
                 }
@@ -1859,7 +1859,7 @@ private struct CRTStaticNoiseOverlay: View {
                 if showWaitingTag {
                     HStack(spacing: 5) {
                         DiamondShape().fill(CyberTheme.copperGlow).frame(width: 5, height: 5)
-                        Text("TUNING // VERDANT SIGNAL STANDBY")
+                        Text("TUNING // SATICON STANDBY")
                             .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                             .foregroundColor(CyberTheme.pearl.opacity(0.88))
                     }
