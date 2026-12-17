@@ -355,11 +355,11 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     /// Isolated fast-updating meters (subscribed ONLY by VU bars & Astrolabe — zero ContentView redraw cascade!)
     let meters = AudioMeterState()
     /// Thread-safe instant voice energy for BroadcastDirectorEngine beat detection (no SwiftUI publish overhead!)
-    private var _reactiveLevel: Float = 0.0
+    private var reactiveLevelLocked: Float = 0.0
     var reactiveLevel: Float {
         paramLock.lock()
         defer { paramLock.unlock() }
-        return _reactiveLevel
+        return reactiveLevelLocked
     }
 
     /// Called on audioQueue with every mastered 16-bit PCM mono CMSampleBuffer!
@@ -721,7 +721,7 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         self.activeSFXVoices.removeAll()
         self.sfxLock.unlock()
         self.paramLock.lock()
-        self._reactiveLevel = 0.0
+        self.reactiveLevelLocked = 0.0
         self.paramLock.unlock()
         DispatchQueue.main.async {
             self.isRunning = false
@@ -1298,8 +1298,8 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             let grDb  = meterGrMax
             let react = max(0.0, min(1.0, (outDb + 42.0) / 38.0))
             paramLock.lock()
-            let smoothedReact = self._reactiveLevel * 0.45 + react * 0.55
-            self._reactiveLevel = smoothedReact
+            let smoothedReact = self.reactiveLevelLocked * 0.45 + react * 0.55
+            self.reactiveLevelLocked = smoothedReact
             paramLock.unlock()
             meterInMax = 0
             meterOutMax = 0

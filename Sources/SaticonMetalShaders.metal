@@ -58,7 +58,6 @@ constant int IN_W = 720;
 constant int IN_H = 480;
 constant int SPAN_IN_W = 480;
 constant int SPAN_IN_H = 360;
-constant float2 SPAN_SIZE = float2(960.0f, 720.0f);
 constant float2 SPAN_INV  = float2(1.0f / 960.0f, 1.0f / 720.0f);
 constant float3 LUMA_W    = float3(0.299f, 0.587f, 0.114f);
 

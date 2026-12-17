@@ -14,7 +14,7 @@ final class MPEG2UDPReceiver: ObservableObject {
 
     private let bridge = MPEG2DecoderBridge()
     private let stateLock = NSLock()
-    private var _demoMode: Bool = false
+    private var demoModeLocked: Bool = false
     private var demoTimer: DispatchSourceTimer?
     private var watchdogTimer: DispatchSourceTimer?
     private var demoFrameCount: Int = 0
@@ -35,7 +35,7 @@ final class MPEG2UDPReceiver: ObservableObject {
         bridge.startUDPPort(port, onFrame: { [weak self] y, ys, cb, cbs, cr, crs, _, _ in
             guard let self = self else { return }
             self.stateLock.lock()
-            let isDemo = self._demoMode
+            let isDemo = self.demoModeLocked
             self.stateLock.unlock()
             guard !isDemo else { return }
             self.tickFPS(live: true)
@@ -43,7 +43,7 @@ final class MPEG2UDPReceiver: ObservableObject {
         }, onAudio: { [weak self] samples, count, sampleRate, codecName in
             guard let self = self else { return }
             self.stateLock.lock()
-            let isDemo = self._demoMode
+            let isDemo = self.demoModeLocked
             let now = CFAbsoluteTimeGetCurrent()
             let shouldReport = !isDemo && (now - self.lastAudioReportTime > 1.5)
             if shouldReport { self.lastAudioReportTime = now }
@@ -66,7 +66,7 @@ final class MPEG2UDPReceiver: ObservableObject {
 
     func setDemoMode(_ enabled: Bool) {
         stateLock.lock()
-        _demoMode = enabled
+        demoModeLocked = enabled
         fpsCounter = 0
         fpsStart = CFAbsoluteTimeGetCurrent()
         stateLock.unlock()
@@ -95,7 +95,7 @@ final class MPEG2UDPReceiver: ObservableObject {
         t.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.stateLock.lock()
-            let isDemo = self._demoMode
+            let isDemo = self.demoModeLocked
             let lastT = self.lastFrameWallTime
             let lastAud = self.lastAudioReportTime
             self.stateLock.unlock()
@@ -179,7 +179,7 @@ final class MPEG2UDPReceiver: ObservableObject {
         t.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.stateLock.lock()
-            let active = self._demoMode
+            let active = self.demoModeLocked
             self.stateLock.unlock()
             guard active else { return }
             let phase = localPhase

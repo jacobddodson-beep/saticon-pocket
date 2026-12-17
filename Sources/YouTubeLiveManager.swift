@@ -20,7 +20,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
     @Published var includeMicAudio: Bool = true {
         didSet {
             lock.lock()
-            _includeMicAudio = includeMicAudio
+            micAudioActive = includeMicAudio
             lock.unlock()
             onMicAudioToggleWhileStreaming?(includeMicAudio)
         }
@@ -30,8 +30,8 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
     var onMicAudioToggleWhileStreaming: ((Bool) -> Void)?
 
     private let lock = NSLock()
-    private var _isStreaming: Bool = false
-    private var _includeMicAudio: Bool = true
+    private var streamingActive: Bool = false
+    private var micAudioActive: Bool = true
     private var activeURL: String = ""
     private var activeKey: String = ""
     private var activeWidth: Int = 1920
@@ -71,7 +71,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
 
         // Cleanly tear down any prior connection first so repeated starts never leak sockets!
         lock.lock()
-        let already = _isStreaming
+        let already = streamingActive
         lock.unlock()
         if already {
             stopStream()
@@ -111,7 +111,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
         self.cachedFmtDesc = nil
         self.cachedFmtW = 0
         self.cachedFmtH = 0
-        self._isStreaming = true
+        self.streamingActive = true
         lock.unlock()
 
         DispatchQueue.main.async {
@@ -137,7 +137,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
             lock.lock()
             let st = stream
             let key = activeKey
-            let active = _isStreaming
+            let active = streamingActive
             reconnectAttempts = 0
             lock.unlock()
             guard active, let st = st else { return }
@@ -177,7 +177,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
 
     private func scheduleReconnectIfStillLive(reason: String) {
         lock.lock()
-        guard _isStreaming else {
+        guard streamingActive else {
             lock.unlock()
             return
         }
@@ -201,7 +201,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.lock.lock()
-            let stillLive = self._isStreaming
+            let stillLive = self.streamingActive
             self.lock.unlock()
             guard stillLive else { return }
             conn?.connect(url)
@@ -219,7 +219,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
     func append(pixelBuffer: CVPixelBuffer, fieldOffset: Int = 0) {
         #if canImport(HaishinKit)
         lock.lock()
-        guard _isStreaming, let st = stream else {
+        guard streamingActive, let st = stream else {
             lock.unlock()
             return
         }
@@ -276,7 +276,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
     func appendAudio(sampleBuffer: CMSampleBuffer) {
         #if canImport(HaishinKit)
         lock.lock()
-        guard _isStreaming, _includeMicAudio, startWallTime > 0, let st = stream else {
+        guard streamingActive, micAudioActive, startWallTime > 0, let st = stream else {
             lock.unlock()
             return
         }
@@ -339,7 +339,7 @@ final class YouTubeLiveManager: NSObject, ObservableObject {
 
     func stopStream(preserveStatus: Bool = false) {
         lock.lock()
-        _isStreaming = false
+        streamingActive = false
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
         #if canImport(HaishinKit)
