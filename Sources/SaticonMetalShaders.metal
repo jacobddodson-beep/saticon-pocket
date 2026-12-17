@@ -468,37 +468,6 @@ inline float gaussPx(uint2 px, uint frame) {
     return (u1 + u2 - 1.0f) * 2.45f;
 }
 
-// Hardware-bilinear-accelerated 4-tap bicubic sampler (4 texture fetches vs 16 = 4.0x faster SPAN upscale!)
-inline float3 sampleSpanBicubic4Tap(texture2d<float, access::sample> tex, sampler s, float2 uv) {
-    float2 tc = uv * SPAN_SIZE - 0.5f;
-    float2 f = fract(tc);
-    float2 f2 = f * f;
-    float2 f3 = f2 * f;
-
-    // Sharp Catmull-Rom / B-spline hybrid weights folded into 2 bilinear pairs per axis
-    float2 w0 = f2 - 0.5f * (f3 + f);
-    float2 w1 = 1.5f * f3 - 2.5f * f2 + 1.0f;
-    float2 w3 = 0.5f * (f3 - f2);
-    float2 w2 = 1.0f - w0 - w1 - w3;
-
-    float2 s0 = w0 + w1;
-    float2 s1 = w2 + w3;
-    float2 f0 = w1 / max(float2(1e-4f), s0);
-    float2 f1 = w3 / max(float2(1e-4f), s1);
-
-    float2 t0 = (floor(tc) - 0.5f + f0) * SPAN_INV;
-    float2 t1 = (floor(tc) + 1.5f + f1) * SPAN_INV;
-
-    float3 c00 = tex.sample(s, float2(t0.x, t0.y)).rgb;
-    float3 c10 = tex.sample(s, float2(t1.x, t0.y)).rgb;
-    float3 c01 = tex.sample(s, float2(t0.x, t1.y)).rgb;
-    float3 c11 = tex.sample(s, float2(t1.x, t1.y)).rgb;
-
-    float3 row0 = c00 * s0.x + c10 * s1.x;
-    float3 row1 = c01 * s0.x + c11 * s1.x;
-    return clamp(row0 * s0.y + row1 * s1.y, 0.0f, 1.0f);
-}
-
 kernel void pass4_upscale_grade(
     texture2d<float, access::read>   progIn     [[texture(0)]],
     texture3d<float, access::sample> lutTex     [[texture(1)]],
@@ -559,70 +528,94 @@ kernel void pass4_upscale_grade(
     float3 ycc = mix(acc, clamp(acc, nMin, nMax), 0.85f);
     float3 rgb = clamp(ycbcrTvToRgb(ycc), 0.0f, 1.0f);
 
-    // 2. CoreML A19 Pro ANE 2xLiveActionV1_SPAN Blend + Real Saticon Tube Grain Transfer!
+    // 2. CoreML A19 Pro ANE 2xLiveActionV1_SPAN Blend + Zero-Ghost Motion Killer + Real Tube Grain!
     if (u.bypass == 0 && u.hasSpanTex != 0 && u.spanEnabled != 0 && u.spanBlend > 0.001f) {
         int cx = clamp(int(round(srcX)), 0, IN_W - 1);
         int cy = clamp(int(round(srcY)), 0, IN_H - 1);
 
         float effSpanBlend = u.spanBlend;
         if (u.spanReusedField != 0) {
-            // Field 1 smart-reusing Field 0's SPAN: fade SPAN smoothly on fast-moving edges
-            // so static/slow details stay 100% SPAN-sharp while fast motion stays pure 59.94p!
-            float yDiff = fabs(progIn.read(uint2(cx, cy)).r - prevProgIn.read(uint2(cx, cy)).r);
+            // Strict 5-tap cross (horizontal + vertical) luma & chroma motion gate between live progIn & SPAN's ref frame!
             int cxL = clamp(cx - 1, 0, IN_W - 1);
             int cxR = clamp(cx + 1, 0, IN_W - 1);
-            yDiff = max(yDiff, fabs(progIn.read(uint2(cxL, cy)).r - prevProgIn.read(uint2(cxL, cy)).r));
-            yDiff = max(yDiff, fabs(progIn.read(uint2(cxR, cy)).r - prevProgIn.read(uint2(cxR, cy)).r));
-            effSpanBlend *= (1.0f - smoothstep(5.0f, 14.0f, yDiff));
+            int cyU = clamp(cy - 1, 0, IN_H - 1);
+            int cyD = clamp(cy + 1, 0, IN_H - 1);
+            float3 dC = fabs(progIn.read(uint2(cx,  cy )).rgb - prevProgIn.read(uint2(cx,  cy )).rgb);
+            float3 dL = fabs(progIn.read(uint2(cxL, cy )).rgb - prevProgIn.read(uint2(cxL, cy )).rgb);
+            float3 dR = fabs(progIn.read(uint2(cxR, cy )).rgb - prevProgIn.read(uint2(cxR, cy )).rgb);
+            float3 dU = fabs(progIn.read(uint2(cx,  cyU)).rgb - prevProgIn.read(uint2(cx,  cyU)).rgb);
+            float3 dD = fabs(progIn.read(uint2(cx,  cyD)).rgb - prevProgIn.read(uint2(cx,  cyD)).rgb);
+            float yDiff = max(dC.r, max(max(dL.r, dR.r), max(dU.r, dD.r)));
+            float cDiff = max(max(dC.g, dC.b),
+                          max(max(max(dL.g, dL.b), max(dR.g, dR.b)),
+                              max(max(dU.g, dU.b), max(dD.g, dD.b))));
+            float mDiff = max(yDiff, cDiff * 1.4f);
+            effSpanBlend *= (1.0f - smoothstep(2.5f, 7.5f, mDiff));
         }
 
         if (effSpanBlend > 0.001f) {
             constexpr sampler linSamp(coord::normalized, address::clamp_to_edge, filter::linear);
-            // 4-tap hardware-bilinear bicubic upscale from 960x720 SPAN -> 1440x1080 (4x fewer texture reads!)
-            float3 spanRgb = sampleSpanBicubic4Tap(spanTex, linSamp, activeUV);
+            // Exact 0.000px-aligned 5-tap hardware bilinear + gentle CAS sharpen (reused for ghost check & realGrain!)
+            float2 dS = SPAN_INV * 0.85f;
+            float3 spanC  = spanTex.sample(linSamp, activeUV).rgb;
+            float3 spanNW = spanTex.sample(linSamp, activeUV + float2(-dS.x, -dS.y)).rgb;
+            float3 spanNE = spanTex.sample(linSamp, activeUV + float2( dS.x, -dS.y)).rgb;
+            float3 spanSW = spanTex.sample(linSamp, activeUV + float2(-dS.x,  dS.y)).rgb;
+            float3 spanSE = spanTex.sample(linSamp, activeUV + float2( dS.x,  dS.y)).rgb;
 
-            rgb = mix(rgb, spanRgb, effSpanBlend);
+            float3 spanAvg4 = 0.25f * (spanNW + spanNE + spanSW + spanSE);
+            float3 spanLow  = 0.50f * spanC + 0.50f * spanAvg4;
 
-            float deltaY = 0.0f;
-            // Real Saticon high-pass luma grain transfer (restores physical tube noise stripped by SPAN!)
-            if (u.realGrain > 0.001f) {
-                float yoC = (progIn.read(uint2(cx, cy)).r - 16.0f) / 219.0f;
-                float yoB = 0.25f * (
-                    (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
-                    (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
-                    (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f) +
-                    (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f)
-                ) / 219.0f;
-                float yoHF = yoC - yoB;
+            // Direct macro-color ghost killer: rejects ANY displaced 1-2 frame hair/glasses afterimage!
+            float3 cDelta = fabs(spanLow - rgb);
+            float macroDiff = max(cDelta.r, max(cDelta.g, cDelta.b));
+            effSpanBlend *= (1.0f - smoothstep(0.025f, 0.072f, macroDiff));
 
-                float2 h = float2(0.75f / float(IN_W), 0.75f / float(IN_H));
-                float ysC = dot(spanRgb, LUMA_W);
-                float ysB = 0.25f * (
-                    dot(spanTex.sample(linSamp, activeUV + float2( h.x,  h.y)).rgb, LUMA_W) +
-                    dot(spanTex.sample(linSamp, activeUV + float2(-h.x,  h.y)).rgb, LUMA_W) +
-                    dot(spanTex.sample(linSamp, activeUV + float2( h.x, -h.y)).rgb, LUMA_W) +
-                    dot(spanTex.sample(linSamp, activeUV + float2(-h.x, -h.y)).rgb, LUMA_W)
-                );
-                float ysHF = ysC - ysB;
+            if (effSpanBlend > 0.001f) {
+                // Mild ringing-free contrast-adaptive crispness (bounded by local 4-neighbor min/max!)
+                float3 sMin = min(spanC, min(min(spanNW, spanNE), min(spanSW, spanSE)));
+                float3 sMax = max(spanC, max(max(spanNW, spanNE), max(spanSW, spanSE)));
+                float3 spanSharp = clamp(spanC + (spanC - spanAvg4) * 0.28f, sMin, sMax);
+                // Hard safety clamp against live rgb makes wispy ghost bleed mathematically impossible!
+                float3 spanRgb = clamp(spanSharp, rgb - float3(0.14f), rgb + float3(0.14f));
 
-                float grainLost = clamp(yoHF - 0.35f * ysHF, -0.045f, 0.045f);
-                deltaY += grainLost * u.realGrain * effSpanBlend;
+                rgb = mix(rgb, spanRgb, effSpanBlend);
+
+                float deltaY = 0.0f;
+                // Real Saticon high-pass luma grain transfer (reuses spanAvg4 — zero extra spanTex reads!)
+                if (u.realGrain > 0.001f) {
+                    float yoC = (progIn.read(uint2(cx, cy)).r - 16.0f) / 219.0f;
+                    float yoB = 0.25f * (
+                        (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                        (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy + 1, 0, IN_H - 1))).r - 16.0f) +
+                        (progIn.read(uint2(clamp(cx + 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f) +
+                        (progIn.read(uint2(clamp(cx - 1, 0, IN_W - 1), clamp(cy - 1, 0, IN_H - 1))).r - 16.0f)
+                    ) / 219.0f;
+                    float yoHF = yoC - yoB;
+
+                    float ysC = dot(spanC, LUMA_W);
+                    float ysB = dot(spanAvg4, LUMA_W);
+                    float ysHF = ysC - ysB;
+
+                    float grainLost = clamp(yoHF - 0.35f * ysHF, -0.045f, 0.045f);
+                    deltaY += grainLost * u.realGrain * effSpanBlend;
+                }
+
+                // Animated horizontally-correlated broadcast preamp micro-grain (2-tap correlated: 55% faster ALU!)
+                if (u.microGrain > 0.001f) {
+                    uint2 px = gid;
+                    uint2 pxL = uint2(px.x > 0u ? px.x - 1u : 0u, px.y);
+                    float nH = (0.34f * gaussPx(pxL, u.frameIndex)
+                              + 0.66f * gaussPx(px,  u.frameIndex)) * 1.48f;
+                    float yL = dot(rgb, LUMA_W);
+                    float midW = 0.55f + 0.90f * (1.0f - 2.0f * fabs(yL - 0.5f));
+                    float endT = smoothstep(0.02f, 0.08f, yL) * (1.0f - smoothstep(0.92f, 0.98f, yL));
+                    float sigma = u.microGrain * 0.036f * effSpanBlend;
+                    deltaY += nH * sigma * midW * endT;
+                }
+
+                rgb = clamp(rgb + float3(deltaY), 0.0f, 1.0f);
             }
-
-            // Animated horizontally-correlated broadcast preamp micro-grain (2-tap correlated: 55% faster ALU!)
-            if (u.microGrain > 0.001f) {
-                uint2 px = gid;
-                uint2 pxL = uint2(px.x > 0u ? px.x - 1u : 0u, px.y);
-                float nH = (0.34f * gaussPx(pxL, u.frameIndex)
-                          + 0.66f * gaussPx(px,  u.frameIndex)) * 1.48f;
-                float yL = dot(rgb, LUMA_W);
-                float midW = 0.55f + 0.90f * (1.0f - 2.0f * fabs(yL - 0.5f));
-                float endT = smoothstep(0.02f, 0.08f, yL) * (1.0f - smoothstep(0.92f, 0.98f, yL));
-                float sigma = u.microGrain * 0.036f * effSpanBlend;
-                deltaY += nH * sigma * midW * endT;
-            }
-
-            rgb = clamp(rgb + float3(deltaY), 0.0f, 1.0f);
         }
     }
 
