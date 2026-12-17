@@ -14,6 +14,7 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
     private let lock = NSLock()
     private var fieldQueue: [CVPixelBuffer] = []
     private var lastDisplayedBuffer: CVPixelBuffer?
+    private var drawCount: UInt64 = 0
     @Published var hasFrame: Bool = false
 
     init(device: MTLDevice) {
@@ -113,9 +114,20 @@ final class MetalPreviewCoordinator: NSObject, MTKViewDelegate, ObservableObject
             enc.endEncoding()
         }
 
+        // Retain CVMetalTexture + CVPixelBuffer until GPU finishes rasterizing (zero use-after-free!)
+        let heldCvTex = cvTex
+        let heldPb = pb
+        cmd.addCompletedHandler { _ in
+            _ = heldCvTex
+            _ = heldPb
+        }
         cmd.present(drawable)
         cmd.commit()
-        _ = cvTex
+
+        drawCount &+= 1
+        if (drawCount & 63) == 0, let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
     }
 }
 

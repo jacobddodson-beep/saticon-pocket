@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import Photos
 import QuartzCore
+import UIKit
 
 enum RecordCodec: String, CaseIterable, Identifiable {
     case hevc10    = "HEVC 45M"
@@ -12,7 +13,7 @@ enum RecordCodec: String, CaseIterable, Identifiable {
 }
 
 /// Records the processed 1440x1080p59.94 (or 1920x1080p59.94) Metal output straight into
-/// the iPhone 17 Pro Max Photos Library (with automatic Files app backup).
+/// the iPhone Photos Library (with automatic Files app backup).
 /// Works completely standalone OR simultaneously while streaming live to YouTube!
 final class MasterRecorder: NSObject, ObservableObject {
     @Published var isRecording: Bool = false
@@ -27,16 +28,58 @@ final class MasterRecorder: NSObject, ObservableObject {
     private var audioInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var currentURL: URL?
+    private var isStarting: Bool = false
+    private var recordingWidth: Int = 0
+    private var recordingHeight: Int = 0
     private var startWallTime: CFTimeInterval = 0
     private var lastVideoPtsTicks: Int64 = -1
-    private var lastAudioPtsTicks: Int64 = -1
+    private var audioAnchorWallSet: Bool = false
+    private var audioSampleCursor: Int64 = 0
+    private var audioSampleRate: Int32 = 48000
     private var hasAudioTrack: Bool = false
     private var timer: Timer?
     private let lock = NSLock()
 
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillResignActive),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        timer?.invalidate()
+    }
+
+    @objc private func handleWillResignActive() {
+        // Finalize any active recording cleanly before iOS suspends GPU/VideoToolbox!
+        lock.lock()
+        let active = (writer != nil)
+        lock.unlock()
+        if active {
+            stopRecording()
+        }
+    }
+
+    var activeLockedSize: (width: Int, height: Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard writer != nil || isStarting, recordingWidth > 0, recordingHeight > 0 else { return nil }
+        return (recordingWidth, recordingHeight)
+    }
+
     func startRecording(width: Int, height: Int, codec: RecordCodec) {
         lock.lock()
-        let busy = (writer != nil)
+        let busy = (writer != nil || isStarting)
+        if !busy {
+            isStarting = true
+            recordingWidth = width
+            recordingHeight = height
+        }
         let wantMic = includeMicAudio
         lock.unlock()
         guard !busy else { return }
@@ -61,7 +104,8 @@ final class MasterRecorder: NSObject, ObservableObject {
 
     private func beginWriterSession(width: Int, height: Int, codec: RecordCodec, enableMic: Bool) {
         lock.lock()
-        guard writer == nil else {
+        guard isStarting, writer == nil else {
+            isStarting = false
             lock.unlock()
             return
         }
@@ -109,6 +153,9 @@ final class MasterRecorder: NSObject, ObservableObject {
             ]
             let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vIn, sourcePixelBufferAttributes: pbAttrs)
             guard w.canAdd(vIn) else {
+                isStarting = false
+                recordingWidth = 0
+                recordingHeight = 0
                 lock.unlock()
                 DispatchQueue.main.async { self.statusMessage = "REC ERR: Cannot add video input" }
                 return
@@ -136,7 +183,11 @@ final class MasterRecorder: NSObject, ObservableObject {
 
             guard w.startWriting() else {
                 let errMsg = w.error?.localizedDescription ?? "Writer start failed"
+                isStarting = false
+                recordingWidth = 0
+                recordingHeight = 0
                 lock.unlock()
+                try? FileManager.default.removeItem(at: url)
                 DispatchQueue.main.async { self.statusMessage = "REC ERR: \(errMsg)" }
                 return
             }
@@ -147,10 +198,15 @@ final class MasterRecorder: NSObject, ObservableObject {
             self.audioInput = aIn
             self.adaptor = ad
             self.currentURL = url
+            self.recordingWidth = width
+            self.recordingHeight = height
             self.startWallTime = 0
             self.lastVideoPtsTicks = -1
-            self.lastAudioPtsTicks = -1
+            self.audioAnchorWallSet = false
+            self.audioSampleCursor = 0
+            self.audioSampleRate = 48000
             self.hasAudioTrack = audioEnabled
+            self.isStarting = false
             lock.unlock()
 
             DispatchQueue.main.async {
@@ -164,6 +220,9 @@ final class MasterRecorder: NSObject, ObservableObject {
                 }
             }
         } catch {
+            isStarting = false
+            recordingWidth = 0
+            recordingHeight = 0
             lock.unlock()
             DispatchQueue.main.async {
                 self.statusMessage = "REC ERR: \(error.localizedDescription)"
@@ -174,10 +233,19 @@ final class MasterRecorder: NSObject, ObservableObject {
     /// Appends one processed field using real-time wall-clock PTS so recordings ALWAYS play at exact 1.00x speed!
     func append(pixelBuffer: CVPixelBuffer, fieldOffset: Int = 0) {
         lock.lock()
-        defer { lock.unlock() }
         guard let w = writer, w.status == .writing,
               let input = videoInput, let ad = adaptor,
-              input.isReadyForMoreMediaData else { return }
+              input.isReadyForMoreMediaData else {
+            lock.unlock()
+            return
+        }
+        // Guard exact resolution match so a mid-recording mode flip can NEVER corrupt AVAssetWriter!
+        guard CVPixelBufferGetWidth(pixelBuffer) == recordingWidth,
+              CVPixelBufferGetHeight(pixelBuffer) == recordingHeight else {
+            lock.unlock()
+            return
+        }
+
         let now = CACurrentMediaTime()
         if startWallTime == 0 {
             startWallTime = now
@@ -189,32 +257,77 @@ final class MasterRecorder: NSObject, ObservableObject {
         }
         lastVideoPtsTicks = ticks
         let pts = CMTime(value: ticks, timescale: 60000)
-        ad.append(pixelBuffer, withPresentationTime: pts)
+        let ok = ad.append(pixelBuffer, withPresentationTime: pts)
+        let failed = !ok && w.status == .failed
+        let errText = failed ? (w.error?.localizedDescription ?? "Video write failed") : nil
+        lock.unlock()
+
+        if failed {
+            DispatchQueue.main.async { [weak self] in
+                self?.statusMessage = "REC ERR: \(errText ?? "Write failed")"
+                self?.stopRecording()
+            }
+        }
     }
 
-    /// Appends one mastered broadcast PCM audio buffer from BroadcastAudioEngine synced to wall-clock PTS!
+    /// Appends one mastered broadcast PCM audio buffer using exact per-sample duration (1/fs)
+    /// and a drift-locked continuous 48 kHz sample clock (zero AAC overlap/crackling!).
     func appendAudio(sampleBuffer: CMSampleBuffer) {
         lock.lock()
-        defer { lock.unlock() }
         guard hasAudioTrack, startWallTime > 0,
               let w = writer, w.status == .writing,
-              let aIn = audioInput, aIn.isReadyForMoreMediaData else { return }
+              let aIn = audioInput, aIn.isReadyForMoreMediaData else {
+            lock.unlock()
+            return
+        }
+
+        let numSamples = Int64(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard numSamples > 0 else {
+            lock.unlock()
+            return
+        }
+
+        var fs: Int32 = 48000
+        if let desc = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+            let sr = Int32(llround(asbd.pointee.mSampleRate))
+            if sr >= 8000 { fs = sr }
+        }
+        var prevCursorConverted: Int64 = 0
+        if audioSampleRate != fs {
+            if audioAnchorWallSet && audioSampleRate > 0 {
+                prevCursorConverted = Int64(llround(Double(audioSampleCursor) * Double(fs) / Double(audioSampleRate)))
+            }
+            audioSampleRate = fs
+            audioAnchorWallSet = false
+        }
 
         let now = CACurrentMediaTime()
-        let elapsed = max(0.0, now - startWallTime)
-        var ticks = Int64(llround(elapsed * 60000.0))
-        if ticks <= lastAudioPtsTicks {
-            ticks = lastAudioPtsTicks + 1
+        let wallSamples = Int64(llround(max(0.0, now - startWallTime) * Double(fs)))
+        if !audioAnchorWallSet {
+            audioSampleCursor = max(wallSamples, prevCursorConverted)
+            audioAnchorWallSet = true
+        } else {
+            // Only re-anchor if clock drifted > 120 ms (e.g. mic interruption/restart); otherwise stay 100% sample-contiguous!
+            let maxDrift = Int64(fs) * 120 / 1000
+            if wallSamples - audioSampleCursor > maxDrift {
+                audioSampleCursor = wallSamples
+            }
         }
-        lastAudioPtsTicks = ticks
-        let newPts = CMTime(value: ticks, timescale: 60000)
 
+        let pts = CMTime(value: audioSampleCursor, timescale: fs)
+        audioSampleCursor += numSamples
+
+        // CRITICAL: For Linear PCM CMSampleBuffer with sampleTimingEntryCount == 1,
+        // duration MUST be the per-sample duration (1 / fs), NOT the total buffer duration!
         var timing = CMSampleTimingInfo(
-            duration: CMSampleBufferGetDuration(sampleBuffer),
-            presentationTimeStamp: newPts,
+            duration: CMTime(value: 1, timescale: fs),
+            presentationTimeStamp: pts,
             decodeTimeStamp: .invalid
         )
         var retimed: CMSampleBuffer?
+        var failed = false
+        var errText: String? = nil
         if CMSampleBufferCreateCopyWithNewTiming(
             allocator: kCFAllocatorDefault,
             sampleBuffer: sampleBuffer,
@@ -222,34 +335,62 @@ final class MasterRecorder: NSObject, ObservableObject {
             sampleTimingArray: &timing,
             sampleBufferOut: &retimed
         ) == noErr, let outBuf = retimed {
-            aIn.append(outBuf)
+            let ok = aIn.append(outBuf)
+            if !ok && w.status == .failed {
+                failed = true
+                errText = w.error?.localizedDescription ?? "Audio write failed"
+            }
+        }
+        lock.unlock()
+
+        if failed {
+            DispatchQueue.main.async { [weak self] in
+                self?.statusMessage = "REC ERR: \(errText ?? "Write failed")"
+                self?.stopRecording()
+            }
         }
     }
 
     func stopRecording() {
         lock.lock()
         guard let w = writer, let vIn = videoInput, let url = currentURL else {
+            isStarting = false
+            recordingWidth = 0
+            recordingHeight = 0
             lock.unlock()
             return
         }
         let aIn = audioInput
         let hadVideo = (lastVideoPtsTicks >= 0)
+        let isStillWriting = (w.status == .writing)
+        let writerErr = w.error?.localizedDescription
         writer = nil
         videoInput = nil
         audioInput = nil
         adaptor = nil
+        currentURL = nil
         hasAudioTrack = false
+        isStarting = false
+        recordingWidth = 0
+        recordingHeight = 0
         lock.unlock()
 
         DispatchQueue.main.async {
             self.isRecording = false
             self.timer?.invalidate()
             self.timer = nil
-            self.statusMessage = hadVideo ? "FINALIZING CLIP..." : "NO VIDEO FRAMES YET"
+            if !isStillWriting {
+                self.statusMessage = "REC ERR: \(writerErr ?? "Writer stopped")"
+            } else {
+                self.statusMessage = hadVideo ? "FINALIZING CLIP..." : "NO VIDEO FRAMES YET"
+            }
         }
 
-        guard hadVideo else {
-            w.cancelWriting()
+        // Guard against NSInternalInconsistencyException: NEVER call markAsFinished/finishWriting unless .writing!
+        guard isStillWriting && hadVideo else {
+            if w.status == .writing {
+                w.cancelWriting()
+            }
             try? FileManager.default.removeItem(at: url)
             return
         }
@@ -259,6 +400,7 @@ final class MasterRecorder: NSObject, ObservableObject {
         w.finishWriting { [weak self] in
             if w.status != .completed {
                 let errText = w.error?.localizedDescription ?? "Write failed"
+                try? FileManager.default.removeItem(at: url)
                 DispatchQueue.main.async { self?.statusMessage = "REC ERR: \(errText)" }
                 return
             }
@@ -272,7 +414,7 @@ final class MasterRecorder: NSObject, ObservableObject {
                 }
                 PHPhotoLibrary.shared().performChanges({
                     PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-                }) { ok, err in
+                }) { ok, _ in
                     DispatchQueue.main.async {
                         if ok {
                             self?.statusMessage = "SAVED TO PHOTOS ✓"

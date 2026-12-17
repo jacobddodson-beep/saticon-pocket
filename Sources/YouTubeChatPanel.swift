@@ -24,6 +24,14 @@ struct YouTubeChatWebView: UIViewRepresentable {
         return URL(string: "https://www.youtube.com/live_chat?v=\(raw)&is_popout=1&dark_theme=1")
     }
 
+    final class Coordinator {
+        var lastRequestedKey: String = ""
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
@@ -33,13 +41,17 @@ struct YouTubeChatWebView: UIViewRepresentable {
         // Desktop UA ensures YouTube renders full live_chat popout cleanly!
         web.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
         if let url = chatURL {
+            context.coordinator.lastRequestedKey = videoIDOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
             web.load(URLRequest(url: url))
         }
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
-        if let url = chatURL, web.url?.absoluteString != url.absoluteString {
+        let key = videoIDOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key != context.coordinator.lastRequestedKey else { return }
+        context.coordinator.lastRequestedKey = key
+        if let url = chatURL {
             web.load(URLRequest(url: url))
         }
     }

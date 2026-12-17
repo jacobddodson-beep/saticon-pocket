@@ -87,6 +87,9 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
     /// Fires whenever a new visual dossier/molecule plate lands on beat (fallback bell trigger)
     var onCardPresented: (() -> Void)?
 
+    /// Fires when Speech Recognition permission is denied so SaticonStudioModel can release `"director"` mic consumer!
+    var onAuthDenied: (() -> Void)?
+
     /// Optional UI black-hole portal transition hook: sucks the current DIR plate into the spinning
     /// Astrolabe wheel (briefly revealing the Astrolabe + botanical background), commits the new HTML
     /// cleanly at the singularity midpoint, and pumps the new plate back out!
@@ -96,11 +99,36 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let speechLock = NSLock()
+    private var sessionGeneration: UInt64 = 0
+    private var _isListeningAtomic: Bool = false
     private var restartTimer: Timer?
     private var captionClearTimer: Timer?
     private var beatCheckTimer: Timer?
     private var pendingBeatCard: DirectorCard?
     private var pendingBeatQueuedAt: Date = .distantPast
+
+    var isListeningThreadSafe: Bool {
+        speechLock.lock()
+        defer { speechLock.unlock() }
+        return _isListeningAtomic
+    }
+
+    deinit {
+        restartTimer?.invalidate()
+        captionClearTimer?.invalidate()
+        beatCheckTimer?.invalidate()
+        speechLock.lock()
+        sessionGeneration &+= 1
+        _isListeningAtomic = false
+        let oldReq = recognitionRequest
+        let oldTask = recognitionTask
+        recognitionRequest = nil
+        recognitionTask = nil
+        speechLock.unlock()
+        // Never hold non-reentrant speechLock across endAudio() / cancel()!
+        oldReq?.endAudio()
+        oldTask?.cancel()
+    }
 
     private var rollingTranscript: String = ""
     private var lastAnalyzedWordCount: Int = 0
@@ -168,8 +196,12 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
                 guard let self = self else { return }
                 guard auth == .authorized else {
                     self.statusText = "ALLOW SPEECH RECOGNITION IN iOS SETTINGS"
+                    self.onAuthDenied?()
                     return
                 }
+                self.speechLock.lock()
+                self._isListeningAtomic = true
+                self.speechLock.unlock()
                 self.isListening = true
                 self.statusText = self.engineStatusLabel
                 self.beginRecognitionSession()
@@ -180,11 +212,17 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
 
     func stopListening() {
         speechLock.lock()
-        recognitionRequest?.endAudio()
+        sessionGeneration &+= 1
+        _isListeningAtomic = false
+        let oldReq = recognitionRequest
+        let oldTask = recognitionTask
         recognitionRequest = nil
-        recognitionTask?.cancel()
         recognitionTask = nil
         speechLock.unlock()
+
+        // Unlock BEFORE calling endAudio/cancel to guarantee zero non-reentrant lock deadlock!
+        oldReq?.endAudio()
+        oldTask?.cancel()
 
         DispatchQueue.main.async {
             self.isListening = false
@@ -203,40 +241,66 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
     }
 
     private func beginRecognitionSession() {
-        speechLock.lock()
-        recognitionRequest?.endAudio()
-        recognitionTask?.cancel()
-        recognitionRequest = nil
-        recognitionTask = nil
-
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         if recognizer?.supportsOnDeviceRecognition == true {
             req.requiresOnDeviceRecognition = true
         }
         req.taskHint = .dictation
-        self.recognitionRequest = req
-        self.lastAnalyzedWordCount = 0
 
+        speechLock.lock()
+        sessionGeneration &+= 1
+        let myGen = sessionGeneration
+        let oldReq = recognitionRequest
+        let oldTask = recognitionTask
+        self.recognitionRequest = req
+        self.recognitionTask = nil
+        speechLock.unlock()
+
+        // Teardown prior task & start new task strictly OUTSIDE speechLock!
+        oldReq?.endAudio()
+        oldTask?.cancel()
+
+        self.lastAnalyzedWordCount = 0
         let task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
             guard let self = self else { return }
+            self.speechLock.lock()
+            let isCurrent = (self.sessionGeneration == myGen) && self._isListeningAtomic
+            self.speechLock.unlock()
+            // Ignore stale cancellation errors from previous 50s sessions (eliminates 0.4s restart storm!)
+            guard isCurrent else { return }
+
             if let res = result {
                 let full = res.bestTranscription.formattedString
                 DispatchQueue.main.async {
+                    guard self.isListening else { return }
                     self.handleTranscriptUpdate(full)
                 }
             }
             if error != nil {
-                // Seamless recovery on Apple's 60s dictation boundary!
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    if self.isListening {
+                // Seamless recovery ONLY if this exact active session failed (not a cancelled old task)!
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    self.speechLock.lock()
+                    let stillCurrent = (self.sessionGeneration == myGen) && self._isListeningAtomic
+                    self.speechLock.unlock()
+                    if stillCurrent && self.isListening {
                         self.beginRecognitionSession()
                     }
                 }
             }
         }
-        self.recognitionTask = task
+
+        var shouldCancelLateTask = false
+        speechLock.lock()
+        if self.sessionGeneration == myGen && self._isListeningAtomic {
+            self.recognitionTask = task
+        } else {
+            shouldCancelLateTask = true
+        }
         speechLock.unlock()
+        if shouldCancelLateTask {
+            task?.cancel()
+        }
 
         DispatchQueue.main.async {
             self.restartTimer?.invalidate()
@@ -426,18 +490,21 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
                 return
             }
 
-            // Extract JSON object cleanly
+            // Extract JSON object cleanly; check recentQueries strictly on Main Thread!
             if let s = rawText.firstIndex(of: "{"), let e = rawText.lastIndex(of: "}") {
                 let jsonStr = String(rawText[s...e])
                 if let jData = jsonStr.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: jData) as? [String: Any],
                    (obj["action"] as? String) == "cue",
-                   let q = obj["query"] as? String, !q.isEmpty,
-                   !self.wasRecentlyShown(q) {
+                   let q = obj["query"] as? String, !q.isEmpty {
                     let kind = (obj["kind"] as? String ?? "ARCHIVE").uppercased()
                     let cap = obj["caption"] as? String
                     DispatchQueue.main.async {
-                        self.resolveVisualAsset(kind: kind, query: q, captionHint: cap, customSVG: nil, immediate: false)
+                        if !self.wasRecentlyShown(q) {
+                            self.resolveVisualAsset(kind: kind, query: q, captionHint: cap, customSVG: nil, immediate: false)
+                        } else {
+                            self.isResolvingCue = false
+                        }
                     }
                     return
                 }
@@ -503,8 +570,8 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
 
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
-            self.isResolvingCue = false
             if let png = pngData {
+                self.isResolvingCue = false
                 let dataURL = "data:image/png;base64," + png.base64EncodedString()
                 let meta = weight.isEmpty ? formula : "\(formula)  •  \(weight)"
                 let card = DirectorCard(
@@ -519,7 +586,7 @@ final class BroadcastDirectorEngine: NSObject, ObservableObject {
                 )
                 self.dispatchResolvedCard(card, immediate: immediate)
             } else {
-                // Fallback to Wikipedia dossier if PubChem didn't recognize the compound name
+                // Keep isResolvingCue = true through fallback to Wikipedia dossier!
                 self.fetchWikimediaDossier(kind: "ARCHIVE", query: query, encoded: encoded, captionHint: captionHint, immediate: immediate)
             }
         }

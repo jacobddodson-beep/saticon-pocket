@@ -78,8 +78,12 @@ final class SaticonStudioModel: ObservableObject {
     var sfx      = SaticonSFXEngine()
     private var cancellables = Set<AnyCancellable>()
 
-    @Published var uniforms = SaticonUniforms()
-    @Published var spanRateMode: SpanRateMode = .auto60p
+    @Published var uniforms = SaticonUniforms() {
+        didSet { syncRenderSnapshot() }
+    }
+    @Published var spanRateMode: SpanRateMode = .auto60p {
+        didSet { syncRenderSnapshot() }
+    }
     @Published var spanComputeTarget: SpanComputeTarget = .ane {
         didSet { engine?.spanEngine.setComputeTarget(spanComputeTarget) }
     }
@@ -87,15 +91,23 @@ final class SaticonStudioModel: ObservableObject {
         didSet {
             browser.setLiveCapture(enabled: broadcastMode.isOnAir, engine: engine)
             if !broadcastMode.isOnAir { previewProgramOutput = false }
+            syncRenderSnapshot()
         }
     }
     /// When false (default), local viewfinder stays full-size 4:3 Saticon even while broadcasting TUBE+WEB!
     /// Tap PGM to peek at the exact 1920x1080 composited YouTube program output.
-    @Published var previewProgramOutput: Bool = false
-    @Published var osCrtScanlines: Float = 0.35
+    @Published var previewProgramOutput: Bool = false {
+        didSet { syncRenderSnapshot() }
+    }
+    @Published var osCrtScanlines: Float = 0.35 {
+        didSet { syncRenderSnapshot() }
+    }
     @Published var activePreset: String = "gold"
     @Published var pillarbox16x9: Bool = false {
-        didSet { uniforms.outWidth = pillarbox16x9 ? 1920 : 1440 }
+        didSet {
+            uniforms.outWidth = pillarbox16x9 ? 1920 : 1440
+            syncRenderSnapshot()
+        }
     }
     @Published var recordCodec: RecordCodec = .hevc10
     @Published var loadedLutName: String = "None"
@@ -113,8 +125,44 @@ final class SaticonStudioModel: ObservableObject {
     // Live output render & A19 Pro telemetry (updated 1 Hz)
     @Published var renderFps: Double = 0.0
     @Published var aneMs: Double = 0.0
+    @Published var aneComputeLabel: String = "ANE"
     @Published var aneModeSummary: String = "ANE READY"
     @Published var droppedFrames: Int = 0
+
+    // Atomic thread-safe snapshot read by `renderQueue` (eliminates torn 132-byte SaticonUniforms reads!)
+    private struct RenderStateSnapshot {
+        var uniforms = SaticonUniforms()
+        var spanRateMode: SpanRateMode = .auto60p
+        var broadcastMode: OSBroadcastMode = .tubeOnly
+        var previewProgramOutput: Bool = false
+        var osCrtScanlines: Float = 0.35
+        var isRecording: Bool = false
+        var isStreaming: Bool = false
+        var tubeReveal: Float = 0.0
+    }
+    private let stateLock = NSLock()
+    private var renderState = RenderStateSnapshot()
+
+    private func syncRenderSnapshot() {
+        let u = uniforms
+        let mode = spanRateMode
+        let bMode = broadcastMode
+        let showPgm = previewProgramOutput
+        let scan = osCrtScanlines
+        let rec = recorder.isRecording
+        let live = youtube.isStreaming
+        let rev = Float(revealAnimator.progress)
+        stateLock.lock()
+        renderState.uniforms = u
+        renderState.spanRateMode = mode
+        renderState.broadcastMode = bMode
+        renderState.previewProgramOutput = showPgm
+        renderState.osCrtScanlines = scan
+        renderState.isRecording = rec
+        renderState.isStreaming = live
+        renderState.tubeReveal = rev
+        stateLock.unlock()
+    }
 
     // Decoupled 1-slot "latest frame wins" double-buffer (prevents UDP FIFO lag & slow motion forever!)
     private let renderQueue = DispatchQueue(label: "com.saticon.metalrender", qos: .userInteractive)
@@ -141,7 +189,8 @@ final class SaticonStudioModel: ObservableObject {
     @Published var saaTVPLL: Bool        = true
 
     var liveFps: Double {
-        renderFps > 0.1 ? renderFps : receiver.fps
+        guard receiver.isReceivingLive || receiver.demoMode else { return 0.0 }
+        return renderFps > 0.1 ? renderFps : receiver.fps
     }
 
     var isLiveOrRec: Bool {
@@ -175,7 +224,12 @@ final class SaticonStudioModel: ObservableObject {
     }
 
     var activeOutputWidth: Int {
-        broadcastMode.isOnAir ? 1920 : Int(uniforms.outWidth)
+        (broadcastMode.isOnAir || youtube.isStreaming) ? 1920 : Int(uniforms.outWidth)
+    }
+
+    deinit {
+        revealTimer?.invalidate()
+        receiver.stop()
     }
 
     init() {
@@ -186,6 +240,36 @@ final class SaticonStudioModel: ObservableObject {
         hardware.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         youtube.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        // Subscribe to $isRecording / $isStreaming directly (emits the NEW value, unlike willSet objectWillChange!)
+        // Ensures renderState Mode 4 (1920x1080 YouTube conservatory) & REC tally update immediately, and
+        // auto-releases audio consumers if recorder or RTMP self-stops on error/background/drop!
+        recorder.$isRecording.sink { [weak self] newRec in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            self.renderState.isRecording = newRec
+            self.stateLock.unlock()
+        }.store(in: &cancellables)
+        recorder.$isRecording.dropFirst().sink { [weak self] newRec in
+            if !newRec { self?.audio.releaseConsumer("rec") }
+        }.store(in: &cancellables)
+
+        youtube.$isStreaming.sink { [weak self] newLive in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            self.renderState.isStreaming = newLive
+            self.stateLock.unlock()
+        }.store(in: &cancellables)
+        youtube.$isStreaming.dropFirst().sink { [weak self] newLive in
+            if !newLive { self?.audio.releaseConsumer("stream") }
+        }.store(in: &cancellables)
+
+        receiver.$isReceivingLive.dropFirst().sink { [weak self] live in
+            guard let self = self else { return }
+            if !live && !self.receiver.demoMode {
+                self.renderFps = 0.0
+            }
+        }.store(in: &cancellables)
+
         browser.objectWillChange.sink  { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         audio.objectWillChange.sink    { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         director.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
@@ -193,26 +277,36 @@ final class SaticonStudioModel: ObservableObject {
         director.metalEngine = engine
         director.currentVoiceEnergy = { [weak self] in self?.audio.reactiveLevel ?? 0 }
         director.onCardPresented = { [weak self] in self?.sfx.play(.directorCue) }
+        director.onAuthDenied = { [weak self] in self?.audio.releaseConsumer("director") }
         browser.onTabAdded = { [weak self] in self?.sfx.play(.subBladeOpen) }
         browser.onTabClosed = { [weak self] in self?.sfx.play(.blackHoleCollapse) }
+        youtube.onMicAudioToggleWhileStreaming = { [weak self] enabled in
+            guard let self = self, self.youtube.isStreaming else { return }
+            if enabled {
+                self.audio.acquireConsumer("stream")
+            } else {
+                self.audio.releaseConsumer("stream")
+            }
+        }
         sfx.onBroadcastSFX = { [weak self] samples, gain in
             self?.audio.enqueueBroadcastSFX(samples, gain: gain)
         }
         sfx.isMicActive = { [weak self] in
             guard let self = self else { return false }
-            return self.audio.isRunning || self.youtube.isStreaming || self.recorder.isRecording
+            return self.audio.hasActiveConsumers || self.audio.isRunning || self.youtube.isStreaming || self.recorder.isRecording
         }
         audio.onProcessedSampleBuffer = { [weak self] sb in
             guard let self = self else { return }
             self.recorder.appendAudio(sampleBuffer: sb)
             self.youtube.appendAudio(sampleBuffer: sb)
-            if self.director.isListening {
+            if self.director.isListeningThreadSafe {
                 self.director.appendAudioSampleBuffer(sb)
             }
         }
         receiver.onVRDAudioPCM = { [weak self] samples, count, sr, _ in
             self?.audio.ingestVRDAudio(samples: samples, count: count, sampleRate: sr)
         }
+        syncRenderSnapshot()
         wirePipeline()
         receiver.start(port: 5000)
     }
@@ -276,13 +370,39 @@ final class SaticonStudioModel: ObservableObject {
             hasPendingFrame = false
             frameLock.unlock()
 
-            let u = self.uniforms
-            let mode = self.spanRateMode
+            stateLock.lock()
+            let snap = renderState
+            stateLock.unlock()
+
+            var u = snap.uniforms
+            let mode = snap.spanRateMode
             var comp = OSCompositorUniforms()
-            comp.mode = Int32(self.broadcastMode.rawValue)
-            comp.crtScanlines = self.osCrtScanlines
-            comp.isRecording = self.recorder.isRecording ? 1 : 0
-            comp.tubeReveal = Float(self.revealAnimator.progress)
+            // While live on YouTube, ALWAYS keep a locked 1920x1080 conservatory canvas (mode 4 when PRIVATE)
+            // so viewers get the pre-stream zero-box -> corner-stretch CRT static reveal AND seamless mid-stream
+            // switching between PRIVATE <-> TUBE+WEB <-> WEB+PIP <-> SPLIT with zero resolution jumps!
+            if snap.broadcastMode.isOnAir {
+                comp.mode = Int32(snap.broadcastMode.rawValue)
+            } else if snap.isStreaming {
+                comp.mode = 4
+            } else {
+                comp.mode = 0
+            }
+            // If a standalone 1440x1080 offline recording is active, never jump resolution to 1920 mid-clip!
+            if !snap.isStreaming, let locked = recorder.activeLockedSize {
+                if locked.width == 1440 {
+                    comp.mode = 0
+                    u.outWidth = 1440
+                } else if locked.width == 1920 {
+                    u.outWidth = 1920
+                    if comp.mode == 0 {
+                        // Preserve 1920x1080 width cleanly during 16:9 recording
+                        u.outWidth = 1920
+                    }
+                }
+            }
+            comp.crtScanlines = snap.osCrtScanlines
+            comp.isRecording = snap.isRecording ? 1 : 0
+            comp.tubeReveal = snap.tubeReveal
 
             let outFrames: [MetalSaticonEngine.FieldOutput] = renderY.withUnsafeBytes { yp in
                 renderCb.withUnsafeBytes { cbp in
@@ -299,7 +419,7 @@ final class SaticonStudioModel: ObservableObject {
                 }
             }
 
-            let showPgm = self.previewProgramOutput && self.broadcastMode.isOnAir
+            let showPgm = snap.previewProgramOutput && (comp.mode != 0)
             for (fieldIdx, field) in outFrames.enumerated() {
                 self.previewCoordinator.submit(showPgm ? field.program : field.localTube)
                 self.recorder.append(pixelBuffer: field.program, fieldOffset: fieldIdx)
@@ -318,11 +438,12 @@ final class SaticonStudioModel: ObservableObject {
                 pendingDropCount = 0
                 frameLock.unlock()
 
-                let ms = eng.spanEngine.avgInferenceMs
+                let spanStats = eng.spanEngine.snapshotStats()
+                let ms = spanStats.avgInferenceMs
                 let hz = eng.asyncNeuralHz
-                let label = eng.spanEngine.computeLabel
+                let label = spanStats.computeLabel
                 let summary: String
-                if !eng.spanEngine.isReady {
+                if !spanStats.isReady {
                     summary = "LANCZOS ONLY"
                 } else if u.spanEnabled == 0 || u.bypass != 0 {
                     summary = "\(label) IDLE"
@@ -337,6 +458,7 @@ final class SaticonStudioModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.renderFps = measured
                     self.aneMs = ms
+                    self.aneComputeLabel = label
                     self.aneModeSummary = summary
                     self.droppedFrames = drops
                 }
@@ -349,11 +471,12 @@ final class SaticonStudioModel: ObservableObject {
             sfx.play(.recStop)
             recorder.stopRecording()
             audio.releaseConsumer("rec")
+            syncRenderSnapshot()
             if !youtube.isStreaming && hideFeedUntilLive && !manualFeedOpen {
                 animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: false)
             }
         } else {
-            sfx.play(.recStart)
+            // Acquire audio consumer FIRST so AVAudioSession upgrades to .playAndRecord before SFX plays!
             if recorder.includeMicAudio {
                 audio.acquireConsumer("rec")
             }
@@ -362,6 +485,8 @@ final class SaticonStudioModel: ObservableObject {
                 height: Int(uniforms.outHeight),
                 codec: recordCodec
             )
+            syncRenderSnapshot()
+            sfx.play(.recStart)
             if !isFeedRevealed {
                 animateTubeReveal(toOpen: true, preDelay: 0.18, playBell: false)
             }
@@ -377,24 +502,26 @@ final class SaticonStudioModel: ObservableObject {
                 recorder.stopRecording()
                 audio.releaseConsumer("rec")
             }
+            syncRenderSnapshot()
             if !recorder.isRecording && hideFeedUntilLive && !manualFeedOpen {
                 animateTubeReveal(toOpen: false, preDelay: 0.0, playBell: false)
             }
         } else if youtube.streamKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             openCastDrawerIfEmpty()
         } else {
-            sfx.play(.recStart)
+            // Acquire mic consumer FIRST so AVAudioSession never races or downgrades to .playback!
             if youtube.includeMicAudio {
                 audio.acquireConsumer("stream")
             }
             // Start stream with ZERO feed box so viewers see pure botanical conservatory first,
-            // then erupt out of the top-left corner as old-school CRT static into live 1983 Saticon!
+            // then erupt out of the top-left corner as old-school CRT static into live Saticon!
             revealTimer?.invalidate()
             revealTimer = nil
             revealAnimator.progress = 0.0
             isFeedRevealed = false
+            // Always stream on locked 1920x1080 botanical conservatory canvas so PRIVATE <-> TUBE+WEB never jumps resolution!
             youtube.startStream(
-                width: activeOutputWidth,
+                width: 1920,
                 height: Int(uniforms.outHeight)
             )
             if recorder.autoRecordWithStream && !recorder.isRecording {
@@ -402,11 +529,18 @@ final class SaticonStudioModel: ObservableObject {
                     audio.acquireConsumer("rec")
                 }
                 recorder.startRecording(
-                    width: activeOutputWidth,
+                    width: 1920,
                     height: Int(uniforms.outHeight),
                     codec: recordCodec
                 )
             }
+            syncRenderSnapshot()
+            // Latch streaming + reveal=0 immediately under stateLock so not even frame 0 slips out at 1440x1080!
+            stateLock.lock()
+            renderState.isStreaming = true
+            renderState.tubeReveal = 0.0
+            stateLock.unlock()
+            sfx.play(.recStart)
             animateTubeReveal(toOpen: true, preDelay: 0.45, playBell: true)
         }
     }
@@ -425,6 +559,7 @@ final class SaticonStudioModel: ObservableObject {
         }
         if abs(revealAnimator.progress - target) < 0.005 && preDelay <= 0.001 {
             revealAnimator.progress = target
+            syncRenderSnapshot()
             return
         }
 
@@ -444,9 +579,16 @@ final class SaticonStudioModel: ObservableObject {
                 }
                 let elapsed = CFAbsoluteTimeGetCurrent() - startTime
                 let u = min(1.0, max(0.0, elapsed / duration))
-                self.revealAnimator.progress = startVal + (target - startVal) * u
+                let nextVal = startVal + (target - startVal) * u
+                self.revealAnimator.progress = nextVal
+                self.stateLock.lock()
+                self.renderState.tubeReveal = Float(nextVal)
+                self.stateLock.unlock()
                 if u >= 1.0 {
                     self.revealAnimator.progress = target
+                    self.stateLock.lock()
+                    self.renderState.tubeReveal = Float(target)
+                    self.stateLock.unlock()
                     t.invalidate()
                     self.revealTimer = nil
                 }
@@ -477,6 +619,7 @@ final class SaticonStudioModel: ObservableObject {
         manualFeedOpen = true
         revealAnimator.progress = 0.0
         isFeedRevealed = true
+        syncRenderSnapshot()
         animateTubeReveal(toOpen: true, preDelay: 0.36, playBell: true)
     }
 
@@ -499,6 +642,7 @@ final class SaticonStudioModel: ObservableObject {
                 animateTubeReveal(toOpen: true, preDelay: 0.0, playBell: true)
             }
         } else if !receiver.isReceivingLive {
+            renderFps = 0.0
             previewCoordinator.clear()
             if !isLiveOrRec {
                 manualFeedOpen = false
@@ -585,6 +729,7 @@ struct ContentView: View {
     @State private var camSubOpen: Bool = false
     @State private var landscapeBladeRatio: CGFloat = 0.46  // Generous big tab workspace! Cycles 0.46 <-> 0.58 <-> 0.80
     @State private var portraitFeedRatio: CGFloat = 0.36    // Almost edge-to-edge 4:3! Draggable 0.22..0.44
+    @State private var dragStartPortraitRatio: CGFloat? = nil
     @State private var isDraggingSplit: Bool = false
     @State private var rotationSweepPhase: CGFloat = -1.0
     @State private var lastIsLandscape: Bool? = nil
@@ -1280,7 +1425,7 @@ struct ContentView: View {
                 }
 
                 Text(studio.aneMs > 0.01 && studio.uniforms.spanEnabled != 0
-                     ? String(format: "%@ %.1fms • %@", studio.engine?.spanEngine.computeLabel ?? "ANE", studio.aneMs, studio.hardware.usbEthernetConnected ? studio.hardware.usbLocalIP : "WAIT")
+                     ? String(format: "%@ %.1fms • %@", studio.aneComputeLabel, studio.aneMs, studio.hardware.usbEthernetConnected ? studio.hardware.usbLocalIP : "WAIT")
                      : (studio.hardware.usbEthernetConnected ? "LINK • \(studio.hardware.usbLocalIP)" : "VRD STANDBY"))
                     .font(.system(size: 8.5, design: .monospaced))
                     .foregroundColor(CyberTheme.celadon.opacity(0.9))
@@ -1421,11 +1566,18 @@ struct ContentView: View {
                     .gesture(
                         DragGesture(minimumDistance: 2)
                             .onChanged { g in
+                                if dragStartPortraitRatio == nil {
+                                    dragStartPortraitRatio = portraitFeedRatio
+                                }
                                 isDraggingSplit = true
+                                let base = dragStartPortraitRatio ?? portraitFeedRatio
                                 let deltaRatio = g.translation.height / max(1, size.height)
-                                portraitFeedRatio = min(max(portraitFeedRatio + deltaRatio * 0.60, 0.22), 0.44)
+                                portraitFeedRatio = min(max(base + deltaRatio, 0.22), 0.44)
                             }
-                            .onEnded { _ in isDraggingSplit = false }
+                            .onEnded { _ in
+                                dragStartPortraitRatio = nil
+                                isDraggingSplit = false
+                            }
                     )
                     .onTapGesture(count: 2) {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -1724,7 +1876,19 @@ struct ContentView: View {
                     .overlay(Rectangle().stroke(CyberTheme.tally, lineWidth: 1))
                 }
 
-                Button(action: { studio.toggleStreaming { selectModule(.cast) } }) {
+                Button(action: {
+                    studio.toggleStreaming {
+                        performBlackHoleTabSwitch(expandSFX: .subBladeOpen) {
+                            if self.spineMode == .live {
+                                self.liveTab = .cam
+                                self.camSubOpen = true
+                            }
+                            self.openModule = .cast
+                            self.activeFieldNote = RigModule.cast.defaultNote
+                            self.showChatSubpanel = false
+                        }
+                    }
+                }) {
                     HStack(spacing: 6) {
                         DiamondShape()
                             .fill(studio.youtube.isStreaming ? Color.white : CyberTheme.jade)

@@ -147,11 +147,15 @@ kernel void pass1_comb3d(
     }
     float wStatic = clamp((u.motionThresh + 2.5f - (mSum / 9.0f)) / max(2.0f, u.motionThresh), 0.0f, 1.0f);
 
-    float sc0 = bp15(y0Tex, x, y);
-    float sc1 = bp15(y1Tex, x, y);
     float yClean = y0;
-    if (u.comb3d > 0.001f) {
-        yClean -= wStatic * 0.5f * (sc0 - sc1) * u.comb3d;
+    float sc0 = 0.0f;
+    float sc1 = 0.0f;
+    if (u.comb3d > 0.001f || u.edgeNotch > 0.001f) {
+        sc0 = bp15(y0Tex, x, y);
+        sc1 = bp15(y1Tex, x, y);
+        if (u.comb3d > 0.001f) {
+            yClean -= wStatic * 0.5f * (sc0 - sc1) * u.comb3d;
+        }
     }
 
     if (u.edgeNotch > 0.001f || u.edgeTrap > 0.001f) {
@@ -347,19 +351,25 @@ inline float4 deintSample(texture2d<float, access::read> fusedCur,
     float4 cMidCur  = fusedCur.read(uint2(x, y));
     float4 cMidPrev = fusedPrev.read(uint2(x, y));
 
+    int xL = clamp(x - 1, 0, IN_W - 1);
+    int xR = clamp(x + 1, 0, IN_W - 1);
+    int yU = clamp(y - 1, 0, IN_H - 1);
+    int yD = clamp(y + 1, 0, IN_H - 1);
+
+    float4 cUL = fusedCur.read(uint2(xL, yU));
+    float4 cUR = fusedCur.read(uint2(xR, yU));
+    float4 cDL = fusedCur.read(uint2(xL, yD));
+    float4 cDR = fusedCur.read(uint2(xR, yD));
+
     float d0 = fabs(cUp.r - cDn.r);
-    float dL = fabs(fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))).r -
-                    fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))).r);
-    float dR = fabs(fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))).r -
-                    fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))).r);
+    float dL = fabs(cUL.r - cDR.r);
+    float dR = fabs(cUR.r - cDL.r);
 
     float4 spatial = 0.5f * (cUp + cDn);
     if (dL + 3.0f < d0 && dL < dR) {
-        spatial = 0.5f * (fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))) +
-                          fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))));
+        spatial = 0.5f * (cUL + cDR);
     } else if (dR + 3.0f < d0 && dR < dL) {
-        spatial = 0.5f * (fusedCur.read(uint2(clamp(x + 1, 0, IN_W - 1), clamp(y - 1, 0, IN_H - 1))) +
-                          fusedCur.read(uint2(clamp(x - 1, 0, IN_W - 1), clamp(y + 1, 0, IN_H - 1))));
+        spatial = 0.5f * (cUR + cDL);
     }
 
     float4 temporal = 0.5f * (cMidCur + cMidPrev);
@@ -428,19 +438,10 @@ kernel void pass3b_export_span(
 }
 
 // ============================================================================
-// PASS 4: Anti-Ring Lanczos-3 / CoreML SPAN Blend + Real Saticon Tube Grain
+// PASS 4: Anti-Ring 4x4 Catmull-Rom / CoreML SPAN Blend + Real Saticon Grain
 //         + Animated Broadcast Preamp Micro-Grain + Ikegami 3x3 Color Matrix
 //         + 16-Bit Float Color Grading + Hardware .cube 3D LUT -> 1440x1080p60
 // ============================================================================
-inline float sinc(float x) {
-    if (fabs(x) < 1e-5f) return 1.0f;
-    float px = 3.14159265f * x;
-    return sin(px) / px;
-}
-inline float lanczos3(float x) {
-    return (fabs(x) < 3.0f) ? (sinc(x) * sinc(x / 3.0f)) : 0.0f;
-}
-
 inline float4 catmullWeights(float f) {
     float f2 = f * f;
     float f3 = f2 * f;
@@ -709,57 +710,15 @@ kernel void pass5_os_compositor(
     float2 uv = px / sz;
     float tSec = float(c.frameIndex) / 59.94f;
 
-    // 1. Living Viridian-Botanical 2002 Twilight Backdrop + Drifting Light-Shafts + Rising Motes + Optical Grain
-    float drift = sin(tSec * 0.22f) * 0.025f;
-    float glowL = pow(clamp(1.0f - length((uv - float2(0.08f + drift, 0.26f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
-    float glowR = pow(clamp(1.0f - length((uv - float2(0.92f - drift, 0.72f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
-    float3 bg = float3(0.020f, 0.072f, 0.072f)
-              + float3(0.048f, 0.155f, 0.122f) * (0.78f * glowL + 0.88f * glowR);
-
-    // Gently breathing diagonal celadon sun-mist prism shafts
-    float diag1 = uv.x + uv.y * 0.34f - drift * 1.4f;
-    float breathe = 0.85f + 0.15f * sin(tSec * 0.45f);
-    if ((diag1 > 0.05f && diag1 < 0.21f) || (diag1 > 0.82f && diag1 < 1.00f)) {
-        bg += float3(0.048f, 0.096f, 0.080f) * breathe * (1.0f - uv.y * 0.62f);
-    }
-
-    // Subtle halftone dot-matrix pattern
-    float2 cell = fmod(px, 24.0f);
-    if (cell.x < 2.0f && cell.y < 2.0f) {
-        bg += float3(0.028f, 0.062f, 0.052f);
-    }
-
-    // 8 softly rising luminous dust/pollen motes in the background conservatory space
-    for (int m = 0; m < 8; ++m) {
-        float mf = float(m);
-        float mx = fract(0.09f + mf * 0.137f + sin(tSec * (0.14f + mf * 0.02f) + mf * 2.1f) * 0.025f);
-        float my = fract(1.0f - fract(0.11f * mf + tSec * (0.012f + 0.002f * mf)));
-        float dMote = length((uv - float2(mx, my)) * float2(sz.x / sz.y, 1.0f));
-        float glowM = exp(-dMote * dMote * 9500.0f) * (0.55f + 0.45f * sin(tSec * 1.3f + mf * 1.7f));
-        float3 mCol = (m & 1) == 0 ? float3(0.65f, 0.98f, 0.85f) : float3(0.95f, 0.72f, 0.40f);
-        bg += mCol * glowM * 0.42f;
-    }
-
-    // Fine top & bottom architectural drafting hairlines + micro-ruler ticks
-    if (fabs(px.y - 22.0f) < 1.0f || fabs(px.y - (sz.y - 22.0f)) < 1.0f) {
-        bg = mix(bg, float3(0.75f, 0.92f, 0.85f), 0.28f);
-    }
-    if (px.y < sz.y - 22.0f && px.y > sz.y - 32.0f && fmod(px.x, 22.0f) < 1.5f) {
-        bg = mix(bg, float3(0.75f, 0.92f, 0.85f), 0.32f);
-    }
-
-    // Tactile living optical film grain (~10 Hz subtle organic print shimmer)
-    float n = gaussPx(gid, (c.frameIndex / 6u) & 31u) * 0.012f;
-    float3 col = clamp(bg + float3(n), 0.0f, 1.0f);
-
     float3 copper = float3(0.941f, 0.698f, 0.361f);
     float3 jade   = float3(0.447f, 0.949f, 0.737f);
     float3 tally  = float3(1.000f, 0.322f, 0.345f);
 
-    // 2. Compute Layout Rectangles
-    //    Mode 1 (TUBE + BLADE — DEFAULT HERO!): Huge 63% 4:3 Saticon on Left + Tall 34% Mobile-Native Web Blade on Right!
-    //    Mode 2 (WEB + PIP): Large 63% Web Browser on Left + Floating 34% 4:3 Saticon PiP on Right
+    // 1. Compute Layout Rectangles FIRST so ~85% opaque pixels skip the expensive 8-mote backdrop loop!
+    //    Mode 1 (TUBE + BLADE): Huge 64% 4:3 Saticon on Left + Tall 36% Web Blade on Right
+    //    Mode 2 (WEB + PIP): Large 63% Web Browser on Left + Floating 37% 4:3 Saticon PiP on Right
     //    Mode 3 (SPLIT 50/50): Equal 50/50 Saticon + Browser
+    //    Mode 4 (FULL-TUBE CONSERVATORY): Full-height centered 4:3 Saticon in living botanical conservatory (no web blade!)
     float margin = sz.x * 0.022f;
     float gap    = sz.x * 0.018f;
     float topPad = 42.0f;
@@ -767,10 +726,16 @@ kernel void pass5_os_compositor(
     float usableH = sz.y - topPad - botPad;
     float usableW = sz.x - 2.0f * margin - gap;
 
-    float4 webRect;
+    bool showWeb = (c.mode != 4);
+    float4 webRect = float4(-10.0f, -10.0f, 0.0f, 0.0f);
     float4 tubeRect;
 
-    if (c.mode == 3) {
+    if (c.mode == 4) {
+        float tH = usableH;
+        float tW = tH * (4.0f / 3.0f);
+        if (tW > sz.x - 2.0f * margin) { tW = sz.x - 2.0f * margin; tH = tW * 0.75f; }
+        tubeRect = float4((sz.x - tW) * 0.5f, (sz.y - tH) * 0.5f, tW, tH);
+    } else if (c.mode == 3) {
         // SPLIT 50/50
         float halfW = usableW * 0.50f;
         float tW = halfW;
@@ -788,7 +753,7 @@ kernel void pass5_os_compositor(
         if (tH > usableH * 0.68f) { tH = usableH * 0.68f; tW = tH * (4.0f / 3.0f); }
         tubeRect = float4(margin + leftW + gap + (rightW - tW) * 0.5f, topPad + (usableH - tH) * 0.22f, tW, tH);
     } else {
-        // Mode 1: TUBE + BLADE (SATICON HERO! Huge ~1190x892 4:3 tube on Left + Tall 630x996 vertical mobile web blade on Right!)
+        // Mode 1: TUBE + BLADE (SATICON HERO!)
         float leftW  = usableW * 0.64f;
         float rightW = usableW * 0.36f;
         float tW = leftW;
@@ -798,50 +763,95 @@ kernel void pass5_os_compositor(
         webRect  = float4(margin + leftW + gap, topPad, rightW, usableH);
     }
 
-    // 3. Draw In-Universe Browser Terminal Blade (with 26px frosted scanline header + copper frame!)
+    float rev = clamp(c.tubeReveal, 0.0f, 1.0f);
+    float3 frameCol = (c.isRecording != 0) ? tally : copper;
     float hdrH = 26.0f;
     float4 webOuter = webRect;
     float4 webBody  = float4(webRect.x, webRect.y + hdrH, webRect.z, max(1.0f, webRect.w - hdrH));
 
-    if (inRect(px, webOuter)) {
-        if (px.y < webRect.y + hdrH) {
-            float scan = (fmod(px.y, 4.0f) < 1.5f) ? 0.04f : 0.0f;
-            col = float3(0.065f, 0.165f, 0.155f) + float3(scan);
-            if (px.x < webRect.x + 8.0f) col = jade;
-        } else if (c.hasBrowserTex != 0 && c.browserW > 4 && c.browserH > 4) {
-            float2 bUV = (px - webBody.xy) / webBody.zw;
-            float srcAsp = float(c.browserW) / float(c.browserH);
-            float dstAsp = webBody.z / webBody.w;
-            float2 sampleUV = bUV;
-            bool insideContent = true;
-            if (srcAsp > dstAsp) {
-                float scaleY = srcAsp / dstAsp;
-                sampleUV.y = (bUV.y - 0.5f) * scaleY + 0.5f;
-                insideContent = (sampleUV.y >= 0.0f && sampleUV.y <= 1.0f);
+    bool opaqueWeb  = showWeb && inRect(px, webOuter);
+    bool opaqueTube = (rev >= 0.999f) && inRect(px, tubeRect);
+    float3 col = float3(0.0f);
+
+    // 2. Only compute the rich living Viridian-Botanical Conservatory + 8 Motes for visible background pixels (~5x GPU speedup!)
+    if (!opaqueWeb && !opaqueTube) {
+        float drift = sin(tSec * 0.22f) * 0.025f;
+        float glowL = pow(clamp(1.0f - length((uv - float2(0.08f + drift, 0.26f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
+        float glowR = pow(clamp(1.0f - length((uv - float2(0.92f - drift, 0.72f)) * float2(1.4f, 1.0f)), 0.0f, 1.0f), 2.0f);
+        float3 bg = float3(0.020f, 0.072f, 0.072f)
+                  + float3(0.048f, 0.155f, 0.122f) * (0.78f * glowL + 0.88f * glowR);
+
+        float diag1 = uv.x + uv.y * 0.34f - drift * 1.4f;
+        float breathe = 0.85f + 0.15f * sin(tSec * 0.45f);
+        if ((diag1 > 0.05f && diag1 < 0.21f) || (diag1 > 0.82f && diag1 < 1.00f)) {
+            bg += float3(0.048f, 0.096f, 0.080f) * breathe * (1.0f - uv.y * 0.62f);
+        }
+
+        float2 cell = fmod(px, 24.0f);
+        if (cell.x < 2.0f && cell.y < 2.0f) {
+            bg += float3(0.028f, 0.062f, 0.052f);
+        }
+
+        for (int m = 0; m < 8; ++m) {
+            float mf = float(m);
+            float mx = fract(0.09f + mf * 0.137f + sin(tSec * (0.14f + mf * 0.02f) + mf * 2.1f) * 0.025f);
+            float my = fract(1.0f - fract(0.11f * mf + tSec * (0.012f + 0.002f * mf)));
+            float dMote = length((uv - float2(mx, my)) * float2(sz.x / sz.y, 1.0f));
+            float glowM = exp(-dMote * dMote * 9500.0f) * (0.55f + 0.45f * sin(tSec * 1.3f + mf * 1.7f));
+            float3 mCol = (m & 1) == 0 ? float3(0.65f, 0.98f, 0.85f) : float3(0.95f, 0.72f, 0.40f);
+            bg += mCol * glowM * 0.42f;
+        }
+
+        if (fabs(px.y - 22.0f) < 1.0f || fabs(px.y - (sz.y - 22.0f)) < 1.0f) {
+            bg = mix(bg, float3(0.75f, 0.92f, 0.85f), 0.28f);
+        }
+        if (px.y < sz.y - 22.0f && px.y > sz.y - 32.0f && fmod(px.x, 22.0f) < 1.5f) {
+            bg = mix(bg, float3(0.75f, 0.92f, 0.85f), 0.32f);
+        }
+
+        float n = gaussPx(gid, (c.frameIndex / 6u) & 31u) * 0.012f;
+        col = clamp(bg + float3(n), 0.0f, 1.0f);
+    }
+
+    // 3. Draw In-Universe Browser Terminal Blade (when showWeb is active)
+    if (showWeb) {
+        if (opaqueWeb) {
+            if (px.y < webRect.y + hdrH) {
+                float scan = (fmod(px.y, 4.0f) < 1.5f) ? 0.04f : 0.0f;
+                col = float3(0.065f, 0.165f, 0.155f) + float3(scan);
+                if (px.x < webRect.x + 8.0f) col = jade;
+            } else if (c.hasBrowserTex != 0 && c.browserW > 4 && c.browserH > 4) {
+                float2 bUV = (px - webBody.xy) / webBody.zw;
+                float srcAsp = float(c.browserW) / float(c.browserH);
+                float dstAsp = webBody.z / webBody.w;
+                float2 sampleUV = bUV;
+                bool insideContent = true;
+                if (srcAsp > dstAsp) {
+                    float scaleY = srcAsp / dstAsp;
+                    sampleUV.y = (bUV.y - 0.5f) * scaleY + 0.5f;
+                    insideContent = (sampleUV.y >= 0.0f && sampleUV.y <= 1.0f);
+                } else {
+                    float scaleX = dstAsp / srcAsp;
+                    sampleUV.x = (bUV.x - 0.5f) * scaleX + 0.5f;
+                    insideContent = (sampleUV.x >= 0.0f && sampleUV.x <= 1.0f);
+                }
+                if (insideContent) {
+                    col = browserTex.sample(linSamp, clamp(sampleUV, float2(0.001f), float2(0.999f))).rgb;
+                } else {
+                    col = float3(0.025f, 0.068f, 0.068f);
+                }
             } else {
-                float scaleX = dstAsp / srcAsp;
-                sampleUV.x = (bUV.x - 0.5f) * scaleX + 0.5f;
-                insideContent = (sampleUV.x >= 0.0f && sampleUV.x <= 1.0f);
+                col = float3(0.025f, 0.075f, 0.075f);
             }
-            if (insideContent) {
-                col = browserTex.sample(linSamp, clamp(sampleUV, float2(0.001f), float2(0.999f))).rgb;
-            } else {
-                col = float3(0.025f, 0.068f, 0.068f);
-            }
-        } else {
-            col = float3(0.025f, 0.075f, 0.075f);
+        }
+        if (onRectBorder(px, webOuter, 1.5f) || (opaqueWeb && fabs(px.y - (webRect.y + hdrH)) < 1.0f)) {
+            col = copper;
         }
     }
-    if (onRectBorder(px, webOuter, 1.5f) || (inRect(px, webOuter) && fabs(px.y - (webRect.y + hdrH)) < 1.0f)) {
-        col = copper;
-    }
 
-    // 4. Draw Live 59.94p 1983 Saticon Tube Window (0.0 = completely absent, 0..1 = old-school corner-stretch CRT static grow-out!)
-    float rev = clamp(c.tubeReveal, 0.0f, 1.0f);
-    float3 frameCol = (c.isRecording != 0) ? tally : copper;
-
+    // 4. Draw Live 59.94p Saticon Tube Window (0.0 = completely absent, 0..1 = old-school corner-stretch CRT static grow-out!)
     if (rev >= 0.999f) {
-        if (inRect(px, tubeRect)) {
+        if (opaqueTube) {
             float2 tUV = (px - tubeRect.xy) / tubeRect.zw;
             col = tubeTex.sample(linSamp, clamp(tUV, float2(0.001f), float2(0.999f))).rgb;
         }

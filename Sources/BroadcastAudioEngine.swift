@@ -175,8 +175,9 @@ private final class SpectralDenoiser {
     init() {
         self.fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
         self.window = [Float](repeating: 0, count: fftSize)
-        vDSP_hann_window(&self.window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
-        // Root-Hann synthesis/analysis so 50% overlap sums cleanly to 1.0!
+        // CRITICAL: Use vDSP_HANN_DENORM (peak=1.0, 50% OLA sum of Hann = 1.0000 = exact 0.00 dB unity gain!).
+        // vDSP_HANN_NORM scales by 1.633 (+4.26 dB unintended boost!).
+        vDSP_hann_window(&self.window, vDSP_Length(fftSize), Int32(vDSP_HANN_DENORM))
         for i in 0..<fftSize {
             self.window[i] = sqrtf(max(0.0, self.window[i]))
         }
@@ -190,6 +191,15 @@ private final class SpectralDenoiser {
         self.noisePsd = [Float](repeating: 1e-6, count: halfSize)
         self.prevGain = [Float](repeating: 1.0, count: halfSize)
         self.learnAccum = [Float](repeating: 0, count: halfSize)
+    }
+
+    func resetState() {
+        for i in 0..<fftSize { inRing[i] = 0; olaBuf[i] = 0 }
+        for i in 0..<outFifo.count { outFifo[i] = 0 }
+        for i in 0..<halfSize { prevGain[i] = 1.0 }
+        inCount = 0
+        outReadIdx = 0
+        outWriteIdx = 512
     }
 
     deinit {
@@ -280,9 +290,12 @@ private final class SpectralDenoiser {
                 }
 
                 // Smooth Decision-Directed Wiener Gain with organic floor (never sounds robotic!)
+                // Bin 0 in vDSP_fft_zrip packs real DC (rPtr[0]) and real Nyquist (iPtr[0]) separately!
                 let overSub: Float = 1.0 + 1.8 * strength
                 let gainFloor: Float = max(0.08, 1.0 - 0.88 * strength)
-                for b in 0..<halfSize {
+                rPtr[0] *= gainFloor
+                iPtr[0] *= gainFloor
+                for b in 1..<halfSize {
                     let p = max(1e-9, magSq[b])
                     let n = max(1e-9, noisePsd[b] * overSub)
                     let postSnr = max(0.0, (p - n) / p)
@@ -341,8 +354,13 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
 
     /// Isolated fast-updating meters (subscribed ONLY by VU bars & Astrolabe — zero ContentView redraw cascade!)
     let meters = AudioMeterState()
-    /// Lock-free instant voice energy for BroadcastDirectorEngine beat detection (no SwiftUI publish overhead!)
-    var reactiveLevel: Float = 0.0
+    /// Thread-safe instant voice energy for BroadcastDirectorEngine beat detection (no SwiftUI publish overhead!)
+    private var _reactiveLevel: Float = 0.0
+    var reactiveLevel: Float {
+        paramLock.lock()
+        defer { paramLock.unlock() }
+        return _reactiveLevel
+    }
 
     /// Called on audioQueue with every mastered 16-bit PCM mono CMSampleBuffer!
     var onProcessedSampleBuffer: ((CMSampleBuffer) -> Void)?
@@ -355,6 +373,14 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     private var pendingStopWork: DispatchWorkItem?
     private var activeConsumers: Set<String> = []
     private let consumerLock = NSLock()
+    private var isEngineActiveForSFX: Bool = false
+
+    // Smoothed USB stereo channel envelopes (prevents per-sample zero-crossing 3 dB buzz!)
+    private var usbEnvL: Float = 0.0
+    private var usbEnvR: Float = 0.0
+    private var wasDenoiserActive: Bool = false
+    private var wasLearningNoise: Bool = false
+    private var learnSafetyWork: DispatchWorkItem?
 
     // DSP Filter States (audioQueue-only!)
     private var currentSampleRate: Double = 48000.0
@@ -416,8 +442,14 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     private var sfxScratch = [Float](repeating: 0, count: 4096)
 
     /// Enqueues a 48 kHz mono SFX waveform directly onto the broadcast stream & recording master bus!
+    /// Drops immediately when audio engine is idle so stale UI taps NEVER pile up and blast at t=0.0s!
     func enqueueBroadcastSFX(_ samples: [Float], gain: Float) {
         guard !samples.isEmpty, gain > 0.001 else { return }
+        consumerLock.lock()
+        let active = !activeConsumers.isEmpty && isEngineActiveForSFX
+        consumerLock.unlock()
+        guard active else { return }
+
         sfxLock.lock()
         if activeSFXVoices.count >= 4 {
             activeSFXVoices.removeFirst()
@@ -448,10 +480,29 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             name: AVAudioSession.routeChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCaptureInterruptionEnded),
+            name: .AVCaptureSessionInterruptionEnded,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCaptureRuntimeError),
+            name: .AVCaptureSessionRuntimeError,
+            object: nil
+        )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        learnSafetyWork?.cancel()
     }
 
     // MARK: - Presets & Controls
@@ -513,10 +564,24 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
     }
 
     func learnRoomNoise() {
+        // Ensure denoiser is active during room-learn (if user is in RAW bypass, temporarily leave bypass off? No, only learn when not bypassed, or run learn cleanly!)
         acquireConsumer("monitor")
         DispatchQueue.main.async { self.isLearningNoise = true }
         audioQueue.async { [weak self] in
-            self?.denoiser.triggerRoomLearn(frames: 150) // ~0.8 seconds of room fingerprint!
+            guard let self = self else { return }
+            self.denoiser.triggerRoomLearn(frames: 150) // ~0.8 seconds of room fingerprint!
+            self.wasLearningNoise = true
+            self.learnSafetyWork?.cancel()
+            let safety = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                if self.wasLearningNoise {
+                    self.wasLearningNoise = false
+                    self.releaseConsumer("monitor")
+                    DispatchQueue.main.async { self.isLearningNoise = false }
+                }
+            }
+            self.learnSafetyWork = safety
+            self.audioQueue.asyncAfter(deadline: .now() + 3.0, execute: safety)
         }
     }
 
@@ -528,6 +593,12 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.refreshRouteInfo()
         }
+    }
+
+    var hasActiveConsumers: Bool {
+        consumerLock.lock()
+        defer { consumerLock.unlock() }
+        return !activeConsumers.isEmpty
     }
 
     // MARK: - Consumer Lifecycle (Recorder / YouTube / AUD Blade Meter)
@@ -548,12 +619,8 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             pendingStopWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
-                self.consumerLock.lock()
-                let stillEmpty = self.activeConsumers.isEmpty
-                self.consumerLock.unlock()
-                if stillEmpty {
-                    self.stopCapture()
-                }
+                // Execute inline on audioQueue and re-check under consumerLock (zero start/stop race!)
+                self.stopCaptureOnAudioQueueIfUnused()
             }
             pendingStopWork = work
             // Debounce stop by 1.5s so rapid tab switching past AUD never thrashes AVCaptureSession!
@@ -578,15 +645,27 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
 
     private func startCapture() {
         audioQueue.async { [weak self] in
-            guard let self = self, self.captureSession == nil else { return }
+            guard let self = self else { return }
+            self.consumerLock.lock()
+            let stillWanted = !self.activeConsumers.isEmpty
+            self.consumerLock.unlock()
+            guard stillWanted else { return }
+            if self.captureSession != nil {
+                self.consumerLock.lock()
+                self.isEngineActiveForSFX = true
+                self.consumerLock.unlock()
+                return
+            }
             guard let mic = AVCaptureDevice.default(for: .audio) else { return }
             do {
                 let avSess = AVAudioSession.sharedInstance()
-                try avSess.setCategory(
-                    .playAndRecord,
-                    mode: .default,
-                    options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
-                )
+                if avSess.category != .playAndRecord || avSess.mode != .default {
+                    try avSess.setCategory(
+                        .playAndRecord,
+                        mode: .default,
+                        options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
+                    )
+                }
                 try? avSess.setPreferredSampleRate(48000)
                 try? avSess.setPreferredIOBufferDuration(0.0053)
                 try avSess.setActive(true)
@@ -596,6 +675,11 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 if !hasExternalOut {
                     try? avSess.overrideOutputAudioPort(.speaker)
                 }
+
+                // Flush any stale SFX queued while idle so t=0.0s starts completely clean!
+                self.sfxLock.lock()
+                self.activeSFXVoices.removeAll()
+                self.sfxLock.unlock()
 
                 let sess = AVCaptureSession()
                 sess.automaticallyConfiguresApplicationAudioSession = false
@@ -608,6 +692,9 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                     sess.addOutput(output)
                     self.captureSession = sess
                     sess.startRunning()
+                    self.consumerLock.lock()
+                    self.isEngineActiveForSFX = true
+                    self.consumerLock.unlock()
                     DispatchQueue.main.async {
                         self.isRunning = true
                         self.refreshRouteInfo()
@@ -619,18 +706,76 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         }
     }
 
-    private func stopCapture() {
+    private func stopCaptureOnAudioQueueIfUnused() {
+        consumerLock.lock()
+        let stillEmpty = activeConsumers.isEmpty
+        if stillEmpty {
+            isEngineActiveForSFX = false
+        }
+        consumerLock.unlock()
+        guard stillEmpty else { return }
+
+        self.captureSession?.stopRunning()
+        self.captureSession = nil
+        self.sfxLock.lock()
+        self.activeSFXVoices.removeAll()
+        self.sfxLock.unlock()
+        self.paramLock.lock()
+        self._reactiveLevel = 0.0
+        self.paramLock.unlock()
+        DispatchQueue.main.async {
+            self.isRunning = false
+            self.meters.inputPeakDb = -60.0
+            self.meters.outputPeakDb = -60.0
+            self.meters.gainReductionDb = 0.0
+            self.meters.reactiveLevel = 0.0
+        }
+    }
+
+    @objc private func handleAudioInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+        if type == .ended {
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.consumerLock.lock()
+                let wanted = !self.activeConsumers.isEmpty
+                self.consumerLock.unlock()
+                guard wanted else { return }
+                try? AVAudioSession.sharedInstance().setActive(true)
+                if let sess = self.captureSession, !sess.isRunning {
+                    sess.startRunning()
+                } else if self.captureSession == nil {
+                    self.startCapture()
+                }
+            }
+        }
+    }
+
+    @objc private func handleCaptureInterruptionEnded() {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
-            self.captureSession?.stopRunning()
-            self.captureSession = nil
-            DispatchQueue.main.async {
-                self.isRunning = false
-                self.reactiveLevel = 0.0
-                self.meters.inputPeakDb = -60.0
-                self.meters.outputPeakDb = -60.0
-                self.meters.gainReductionDb = 0.0
-                self.meters.reactiveLevel = 0.0
+            self.consumerLock.lock()
+            let wanted = !self.activeConsumers.isEmpty
+            self.consumerLock.unlock()
+            if wanted, let sess = self.captureSession, !sess.isRunning {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                sess.startRunning()
+            }
+        }
+    }
+
+    @objc private func handleCaptureRuntimeError() {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.consumerLock.lock()
+            let wanted = !self.activeConsumers.isEmpty
+            self.consumerLock.unlock()
+            if wanted {
+                self.captureSession?.stopRunning()
+                self.captureSession = nil
+                self.startCapture()
             }
         }
     }
@@ -658,8 +803,8 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
 
     // MARK: - Filter Coefficient Update
     private func updateFiltersIfNeeded(fs: Double, p: AudioDSPParams) {
-        if filtersInitialized &&
-            abs(fs - currentSampleRate) < 1.0 &&
+        let rateChanged = !filtersInitialized || abs(fs - currentSampleRate) >= 1.0
+        if !rateChanged &&
             p.hpfHz == lastFilterParams.hpfHz &&
             p.mudCutDb == lastFilterParams.mudCutDb &&
             p.presenceDb == lastFilterParams.presenceDb &&
@@ -679,8 +824,8 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         airShelf.setHighShelf(fs: fs, fc: 9000.0, slope: 0.75, gainDb: Double(p.airShelfDb))
         hissLPF.setLowPass(fs: fs, fc: 13500.0, q: 0.7071)
 
-        if !filtersInitialized {
-            // Fixed detector & harmonic-exciter filters
+        if rateChanged {
+            // Recompute detector, de-esser & harmonic-exciter biquads whenever hardware sample rate changes!
             thumpLowBP.setBandPass(fs: fs, fc: 175.0, q: 1.1)
             thumpMidBP.setBandPass(fs: fs, fc: 1400.0, q: 0.7)
             exciterBP.setBandPass(fs: fs, fc: 5800.0, q: 1.0)
@@ -768,52 +913,119 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             outInt16Scratch = [Int16](repeating: 0, count: numFrames)
         }
 
-        // 1. Extract incoming PCM samples cleanly into centered broadcast mono Float (-1..1)
-        guard let blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-        var totalLen = 0
-        var dataPtr: UnsafeMutablePointer<Int8>?
-        guard CMBlockBufferGetDataPointer(blockBuf, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLen, dataPointerOut: &dataPtr) == kCMBlockBufferNoErr,
-              let rawPtr = dataPtr else { return }
+        // 1. Extract incoming PCM safely via AudioBufferList (handles 16/24/32-bit int & 32-bit float, interleaved & non-interleaved!)
+        var blockBufOut: CMBlockBuffer?
+        var listSizeNeeded: Int = 0
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &listSizeNeeded,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: nil
+        )
+        guard listSizeNeeded > 0 else { return }
+        let rawABL = UnsafeMutableRawPointer.allocate(byteCount: listSizeNeeded, alignment: 16)
+        defer { rawABL.deallocate() }
+        let ablPtr = rawABL.bindMemory(to: AudioBufferList.self, capacity: 1)
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: listSizeNeeded,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBufOut
+        ) == noErr else { return }
+        defer { _ = blockBufOut }
+
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard !buffers.isEmpty, let mData0 = buffers[0].mData else { return }
 
         let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let bits = Int(asbd.mBitsPerChannel)
+        let bytesPerSample = max(1, bits / 8)
         let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
 
+        @inline(__always)
+        func decodeSample(_ base: UnsafeRawPointer, byteOffset: Int) -> Float {
+            if isFloat && bits == 32 {
+                return base.loadUnaligned(fromByteOffset: byteOffset, as: Float.self)
+            } else if bits == 16 {
+                return Float(base.loadUnaligned(fromByteOffset: byteOffset, as: Int16.self)) * (1.0 / 32768.0)
+            } else if bits == 32 {
+                return Float(base.loadUnaligned(fromByteOffset: byteOffset, as: Int32.self)) * (1.0 / 2147483648.0)
+            } else if bits == 24 {
+                let b0 = Int32(base.load(fromByteOffset: byteOffset, as: UInt8.self))
+                let b1 = Int32(base.load(fromByteOffset: byteOffset + 1, as: UInt8.self))
+                let b2 = Int32(base.load(fromByteOffset: byteOffset + 2, as: Int8.self))
+                let s24 = (b2 << 16) | (b1 << 8) | b0
+                return Float(s24) * (1.0 / 8388608.0)
+            }
+            return 0
+        }
+
         var inPeak: Float = 0
-        if isFloat {
-            let fPtr = UnsafeRawPointer(rawPtr).bindMemory(to: Float.self, capacity: totalLen / 4)
-            if channels == 1 || isNonInterleaved {
-                for i in 0..<numFrames {
-                    let v = fPtr[i]
-                    monoScratch[i] = v
-                    inPeak = max(inPeak, abs(v))
-                }
-            } else {
-                // Auto-sum stereo USB XLR interfaces (like Scarlett Solo Ch1!) cleanly into centered mono!
-                for i in 0..<numFrames {
-                    let v = (fPtr[i * channels] + fPtr[i * channels + 1]) * 0.7071
-                    monoScratch[i] = v
-                    inPeak = max(inPeak, abs(v))
-                }
+        let hasStereo = (channels >= 2)
+        if !hasStereo {
+            let maxFrames = min(numFrames, Int(buffers[0].mDataByteSize) / bytesPerSample)
+            for i in 0..<maxFrames {
+                let v = decodeSample(mData0, byteOffset: i * bytesPerSample)
+                monoScratch[i] = v
+                inPeak = max(inPeak, abs(v))
+            }
+            if maxFrames < numFrames {
+                for i in maxFrames..<numFrames { monoScratch[i] = 0 }
+            }
+        } else if isNonInterleaved && buffers.count >= 2, let mData1 = buffers[1].mData {
+            let maxFrames = min(numFrames, min(Int(buffers[0].mDataByteSize), Int(buffers[1].mDataByteSize)) / bytesPerSample)
+            var peakL: Float = 0, peakR: Float = 0
+            for i in 0..<maxFrames {
+                let l = decodeSample(mData0, byteOffset: i * bytesPerSample)
+                let r = decodeSample(mData1, byteOffset: i * bytesPerSample)
+                peakL = max(peakL, abs(l))
+                peakR = max(peakR, abs(r))
+            }
+            usbEnvL = peakL > usbEnvL ? peakL : (usbEnvL * 0.96 + peakL * 0.04)
+            usbEnvR = peakR > usbEnvR ? peakR : (usbEnvR * 0.96 + peakR * 0.04)
+            let wL: Float = (usbEnvR < 0.001 && usbEnvL >= 0.002) ? 1.0 : ((usbEnvL < 0.001 && usbEnvR >= 0.002) ? 0.0 : 0.7071)
+            let wR: Float = (usbEnvL < 0.001 && usbEnvR >= 0.002) ? 1.0 : ((usbEnvR < 0.001 && usbEnvL >= 0.002) ? 0.0 : 0.7071)
+            for i in 0..<maxFrames {
+                let v = decodeSample(mData0, byteOffset: i * bytesPerSample) * wL
+                      + decodeSample(mData1, byteOffset: i * bytesPerSample) * wR
+                monoScratch[i] = v
+                inPeak = max(inPeak, abs(v))
+            }
+            if maxFrames < numFrames {
+                for i in maxFrames..<numFrames { monoScratch[i] = 0 }
             }
         } else {
-            // Standard iOS 16-bit Signed Int PCM
-            let i16Ptr = UnsafeRawPointer(rawPtr).bindMemory(to: Int16.self, capacity: totalLen / 2)
-            let invScale: Float = 1.0 / 32768.0
-            if channels == 1 || isNonInterleaved {
-                for i in 0..<numFrames {
-                    let v = Float(i16Ptr[i]) * invScale
-                    monoScratch[i] = v
-                    inPeak = max(inPeak, abs(v))
-                }
-            } else {
-                // Center-sum 2-ch USB interface (so mic in Ch1 plays equally in BOTH Left & Right ears!)
-                for i in 0..<numFrames {
-                    let l = Float(i16Ptr[i * channels]) * invScale
-                    let r = Float(i16Ptr[i * channels + 1]) * invScale
-                    let v = (abs(r) < 0.0005) ? l : ((abs(l) < 0.0005) ? r : (l + r) * 0.7071)
-                    monoScratch[i] = v
-                    inPeak = max(inPeak, abs(v))
-                }
+            let frameStride = bytesPerSample * channels
+            let maxFrames = min(numFrames, Int(buffers[0].mDataByteSize) / max(1, frameStride))
+            var peakL: Float = 0, peakR: Float = 0
+            for i in 0..<maxFrames {
+                let off = i * frameStride
+                let l = decodeSample(mData0, byteOffset: off)
+                let r = decodeSample(mData0, byteOffset: off + bytesPerSample)
+                peakL = max(peakL, abs(l))
+                peakR = max(peakR, abs(r))
+            }
+            usbEnvL = peakL > usbEnvL ? peakL : (usbEnvL * 0.96 + peakL * 0.04)
+            usbEnvR = peakR > usbEnvR ? peakR : (usbEnvR * 0.96 + peakR * 0.04)
+            let wL: Float = (usbEnvR < 0.001 && usbEnvL >= 0.002) ? 1.0 : ((usbEnvL < 0.001 && usbEnvR >= 0.002) ? 0.0 : 0.7071)
+            let wR: Float = (usbEnvL < 0.001 && usbEnvR >= 0.002) ? 1.0 : ((usbEnvR < 0.001 && usbEnvL >= 0.002) ? 0.0 : 0.7071)
+            for i in 0..<maxFrames {
+                let off = i * frameStride
+                let v = decodeSample(mData0, byteOffset: off) * wL
+                      + decodeSample(mData0, byteOffset: off + bytesPerSample) * wR
+                monoScratch[i] = v
+                inPeak = max(inPeak, abs(v))
+            }
+            if maxFrames < numFrames {
+                for i in maxFrames..<numFrames { monoScratch[i] = 0 }
             }
         }
 
@@ -844,6 +1056,12 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
         var maxGrDb: Float = 0.0
 
         // 2. Stage 1: Input Trim + Steep 24 dB/oct Butterworth HPF (MUST run BEFORE denoiser!)
+        let wantDenoiser = (!p.bypass && p.denoiseAmount > 0.01) || denoiser.isLearning
+        if wantDenoiser && !wasDenoiserActive {
+            denoiser.resetState()
+        }
+        wasDenoiserActive = wantDenoiser
+
         if !p.bypass {
             for i in 0..<numFrames {
                 var x = Double(monoScratch[i]) * preampLin
@@ -855,10 +1073,17 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             }
 
             // 3. Stage 2: 48 kHz STFT Spectral Room/Hum Denoiser
-            denoiser.processInPlace(&monoScratch, count: numFrames, strength: p.denoiseAmount)
+            if wantDenoiser {
+                denoiser.processInPlace(&monoScratch, count: numFrames, strength: p.denoiseAmount)
+            }
         } else {
             for i in 0..<numFrames {
                 monoScratch[i] = Float(Double(monoScratch[i]) * preampLin)
+            }
+            // If user tapped LEARN ROOM while in RAW bypass, still learn room fingerprint without altering output!
+            if denoiser.isLearning {
+                var learnCopy = Array(monoScratch[0..<numFrames])
+                denoiser.processInPlace(&learnCopy, count: numFrames, strength: 0.0)
             }
         }
 
@@ -1051,6 +1276,16 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             onProcessedSampleBuffer?(outSB)
         }
 
+        // Auto-release temporary "monitor" consumer the exact moment room-noise learning completes!
+        let stillLearning = denoiser.isLearning
+        if wasLearningNoise && !stillLearning {
+            wasLearningNoise = false
+            learnSafetyWork?.cancel()
+            learnSafetyWork = nil
+            releaseConsumer("monitor")
+            DispatchQueue.main.async { self.isLearningNoise = false }
+        }
+
         // Publish smooth ~12 Hz isolated UI meters (zero ContentView redraw cascade!)
         meterInMax = max(meterInMax, inPeak)
         meterOutMax = max(meterOutMax, outPeak)
@@ -1062,9 +1297,10 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
             let outDb = max(-60.0, 20.0 * log10f(max(1e-4, meterOutMax)))
             let grDb  = meterGrMax
             let react = max(0.0, min(1.0, (outDb + 42.0) / 38.0))
-            let learning = denoiser.isLearning
-            let smoothedReact = self.reactiveLevel * 0.45 + react * 0.55
-            self.reactiveLevel = smoothedReact
+            paramLock.lock()
+            let smoothedReact = self._reactiveLevel * 0.45 + react * 0.55
+            self._reactiveLevel = smoothedReact
+            paramLock.unlock()
             meterInMax = 0
             meterOutMax = 0
             meterGrMax = 0
@@ -1073,8 +1309,8 @@ final class BroadcastAudioEngine: NSObject, ObservableObject, AVCaptureAudioData
                 if abs(self.meters.outputPeakDb - outDb) > 0.35 { self.meters.outputPeakDb = outDb }
                 if abs(self.meters.gainReductionDb - grDb) > 0.25 { self.meters.gainReductionDb = grDb }
                 if abs(self.meters.reactiveLevel - smoothedReact) > 0.015 { self.meters.reactiveLevel = smoothedReact }
-                if self.isLearningNoise != learning {
-                    self.isLearningNoise = learning
+                if self.isLearningNoise != stillLearning {
+                    self.isLearningNoise = stillLearning
                 }
             }
         }

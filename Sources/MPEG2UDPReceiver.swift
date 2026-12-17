@@ -13,25 +13,43 @@ final class MPEG2UDPReceiver: ObservableObject {
     @Published var vrdAudioFormat: String = "NO AUDIO PID"
 
     private let bridge = MPEG2DecoderBridge()
+    private let stateLock = NSLock()
+    private var _demoMode: Bool = false
     private var demoTimer: DispatchSourceTimer?
+    private var watchdogTimer: DispatchSourceTimer?
     private var demoFrameCount: Int = 0
     private var fpsCounter: Int = 0
     private var fpsStart: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var lastFrameWallTime: CFAbsoluteTime = 0
     private var lastAudioReportTime: CFAbsoluteTime = 0
 
     var onYUVFrame: ((UnsafeRawPointer, Int, UnsafeRawPointer, Int, UnsafeRawPointer, Int) -> Void)?
     var onVRDAudioPCM: ((UnsafePointer<Float>, Int, Double, String) -> Void)?
 
+    deinit {
+        stop()
+    }
+
     func start(port: Int32 = 5000) {
+        startSignalWatchdog()
         bridge.startUDPPort(port, onFrame: { [weak self] y, ys, cb, cbs, cr, crs, _, _ in
-            guard let self = self, !self.demoMode else { return }
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let isDemo = self._demoMode
+            self.stateLock.unlock()
+            guard !isDemo else { return }
             self.tickFPS(live: true)
             self.onYUVFrame?(y, Int(ys), cb, Int(cbs), cr, Int(crs))
         }, onAudio: { [weak self] samples, count, sampleRate, codecName in
-            guard let self = self, !self.demoMode else { return }
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let isDemo = self._demoMode
             let now = CFAbsoluteTimeGetCurrent()
-            if now - self.lastAudioReportTime > 1.5 {
-                self.lastAudioReportTime = now
+            let shouldReport = !isDemo && (now - self.lastAudioReportTime > 1.5)
+            if shouldReport { self.lastAudioReportTime = now }
+            self.stateLock.unlock()
+            guard !isDemo else { return }
+            if shouldReport {
                 let fmtLabel = "\(codecName) \(sampleRate / 1000)kHz"
                 DispatchQueue.main.async {
                     self.vrdAudioDetected = true
@@ -47,6 +65,11 @@ final class MPEG2UDPReceiver: ObservableObject {
     }
 
     func setDemoMode(_ enabled: Bool) {
+        stateLock.lock()
+        _demoMode = enabled
+        fpsCounter = 0
+        fpsStart = CFAbsoluteTimeGetCurrent()
+        stateLock.unlock()
         demoMode = enabled
         if enabled {
             startDemoGenerator()
@@ -60,17 +83,59 @@ final class MPEG2UDPReceiver: ObservableObject {
         bridge.stop()
         demoTimer?.cancel()
         demoTimer = nil
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
+    }
+
+    /// Resets live signal / FPS telemetry cleanly within 2 seconds if VRD-MC3 cable is unplugged!
+    private func startSignalWatchdog() {
+        watchdogTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        t.schedule(deadline: .now() + 2.0, repeating: .seconds(1))
+        t.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let isDemo = self._demoMode
+            let lastT = self.lastFrameWallTime
+            let lastAud = self.lastAudioReportTime
+            self.stateLock.unlock()
+            let now = CFAbsoluteTimeGetCurrent()
+            if !isDemo && lastT > 0 && (now - lastT) > 2.0 {
+                DispatchQueue.main.async {
+                    if self.isReceivingLive || self.fps > 0.1 {
+                        self.isReceivingLive = false
+                        self.fps = 0.0
+                    }
+                }
+            }
+            if lastAud > 0 && (now - lastAud) > 4.0 {
+                DispatchQueue.main.async {
+                    if self.vrdAudioDetected {
+                        self.vrdAudioDetected = false
+                        self.vrdAudioFormat = "NO AUDIO PID"
+                    }
+                }
+            }
+        }
+        watchdogTimer = t
+        t.resume()
     }
 
     private func tickFPS(live: Bool) {
+        stateLock.lock()
         fpsCounter += 1
         let now = CFAbsoluteTimeGetCurrent()
+        lastFrameWallTime = now
+        var measured: Double? = nil
         if now - fpsStart >= 1.0 {
-            let measured = Double(fpsCounter) / (now - fpsStart) * 2.0  // 29.97i -> 59.94p!
+            measured = Double(fpsCounter) / (now - fpsStart) * 2.0  // 29.97i -> 59.94p!
             fpsCounter = 0
             fpsStart = now
+        }
+        stateLock.unlock()
+        if let m = measured {
             DispatchQueue.main.async {
-                self.fps = measured
+                self.fps = m
                 self.isReceivingLive = live
             }
         }
@@ -108,12 +173,17 @@ final class MPEG2UDPReceiver: ObservableObject {
             }
         }
 
+        var localPhase = 0
         let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
         t.schedule(deadline: .now(), repeating: .milliseconds(33))
         t.setEventHandler { [weak self] in
-            guard let self = self, self.demoMode else { return }
-            let phase = self.demoFrameCount
-            self.demoFrameCount += 1
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let active = self._demoMode
+            self.stateLock.unlock()
+            guard active else { return }
+            let phase = localPhase
+            localPhase += 1
 
             let sweep = (phase * 4) % 720
             yRowCur = yRowBase

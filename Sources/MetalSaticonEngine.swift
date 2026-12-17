@@ -104,13 +104,18 @@ final class MetalSaticonEngine {
     private var dummyBrowserTex: MTLTexture!
     private var dummySubtitleTex: MTLTexture!
 
-    // Live Duru Sans Broadcast Subtitle Overlay Texture (1440x240 RGBA8, updated only on text change!)
+    // Live Duru Sans Broadcast Subtitle Overlay Texture (double-buffered 1440x240 RGBA8, rasterized off-main!)
+    private let subtitleQueue = DispatchQueue(label: "com.saticon.subtitle.render", qos: .utility)
     private let subtitleLock = NSLock()
-    private var subtitleTex: MTLTexture?
+    private var subtitleTexs: [MTLTexture?] = [nil, nil]
+    private var activeSubtitleSlot: Int = 0
     private var hasSubtitle: Bool = false
+    private var subtitleGeneration: UInt64 = 0
+    private var subtitleRawScratch: [UInt8] = []
 
     // Double-buffered async neural pipeline resources (zero contention between Metal 59.94p & CoreML!)
     private let neuralQueue = DispatchQueue(label: "com.saticon.ane.async", qos: .userInteractive)
+    private let neuralGroup = DispatchGroup()
     private let neuralLock = NSLock()
     private var spanInPBs: [CVPixelBuffer] = []
     private var spanInCvTexs: [CVMetalTexture] = []
@@ -123,16 +128,23 @@ final class MetalSaticonEngine {
     private var isNeuralBusy: Bool = false
     private var asyncNeuralCounter: Int = 0
     private var asyncNeuralStart: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
-    private(set) var asyncNeuralHz: Double = 0.0
+    private var _asyncNeuralHz: Double = 0.0
 
-    // OS Broadcast Compositor resources (live WKWebView snapshot -> Metal texture + intermediate 4:3 tube texture)
+    var asyncNeuralHz: Double {
+        neuralLock.lock()
+        defer { neuralLock.unlock() }
+        return _asyncNeuralHz
+    }
+
+    // OS Broadcast Compositor resources (double-buffered WKWebView snapshot -> Metal texture, zero GPU tearing!)
     private let browserLock = NSLock()
-    private var browserTex: MTLTexture?
-    private var browserTexW: Int = 0
-    private var browserTexH: Int = 0
+    private var browserTexs: [MTLTexture?] = [nil, nil]
+    private var browserTexSizes: [(Int, Int)] = [(0, 0), (0, 0)]
+    private var activeBrowserSlot: Int = 0
     private var browserRawScratch: [UInt8] = []
     private var tubeIntermediateTex: MTLTexture?
 
+    private let lutLock = NSLock()
     private var lut: CubeLUTLoader.LoadedLUT
     private var textureCache: CVMetalTextureCache?
     private var pool: CVPixelBufferPool?
@@ -227,7 +239,7 @@ final class MetalSaticonEngine {
         return device.makeTexture(descriptor: d)!
     }
 
-    /// Uploads a live WKWebView CGImage snapshot into a reusable Metal texture for the ON-AIR OS Broadcast Compositor!
+    /// Uploads a live WKWebView CGImage snapshot into a double-buffered Metal texture (zero mid-frame GPU tearing!).
     func updateBrowserSnapshot(_ cgImage: CGImage) {
         let w = cgImage.width
         let h = cgImage.height
@@ -235,123 +247,158 @@ final class MetalSaticonEngine {
 
         let bpr = w * 4
         let needed = bpr * h
+        browserLock.lock()
+        defer { browserLock.unlock() }
+        let writeSlot = 1 - activeBrowserSlot
         if browserRawScratch.count < needed {
             browserRawScratch = [UInt8](repeating: 0, count: needed)
         }
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        guard let ctx = CGContext(data: &browserRawScratch, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else {
-            return
-        }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
 
-        browserLock.lock()
-        if browserTex == nil || browserTexW != w || browserTexH != h {
-            browserTex = make2D(w, h, .rgba8Unorm, [.shaderRead])
-            browserTexW = w
-            browserTexH = h
+        let rendered: Bool = browserRawScratch.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress,
+                  let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else {
+                return false
+            }
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+            if self.browserTexs[writeSlot] == nil || self.browserTexSizes[writeSlot].0 != w || self.browserTexSizes[writeSlot].1 != h {
+                self.browserTexs[writeSlot] = self.make2D(w, h, .rgba8Unorm, [.shaderRead])
+                self.browserTexSizes[writeSlot] = (w, h)
+            }
+            self.browserTexs[writeSlot]?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bpr)
+            return true
         }
-        browserTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: browserRawScratch, bytesPerRow: bpr)
-        browserLock.unlock()
+        if rendered {
+            activeBrowserSlot = writeSlot
+        }
     }
 
-    /// Renders crisp Yellow or B&W Duru Sans live captions into a 1440x240 Metal texture burned onto the bottom 22% of the 4:3 feed!
+    /// Renders crisp Yellow or B&W Duru Sans live captions off the main thread into a double-buffered 1440x240 Metal texture!
     /// style: 0 = OFF, 1 = Classic Broadcast Yellow (#F8DC5C + black contour), 2 = B&W Cinema Bar
     func updateSubtitleOverlay(text: String, style: Int) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        subtitleLock.lock()
+        subtitleGeneration &+= 1
+        let myGen = subtitleGeneration
         if style == 0 || trimmed.isEmpty {
-            subtitleLock.lock()
             hasSubtitle = false
             subtitleLock.unlock()
             return
         }
+        subtitleLock.unlock()
 
-        let w = 1440
-        let h = 240
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format)
-        let img = renderer.image { ctx in
-            let cg = ctx.cgContext
-            cg.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        subtitleQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.subtitleLock.lock()
+            let stillCurrentStart = (self.subtitleGeneration == myGen)
+            self.subtitleLock.unlock()
+            guard stillCurrentStart else { return }
 
-            let font = UIFont(name: "DuruSans-Regular", size: 46) ?? UIFont.systemFont(ofSize: 46, weight: .medium)
-            let para = NSMutableParagraphStyle()
-            para.alignment = .center
-            para.lineBreakMode = .byWordWrapping
-            para.lineSpacing = 6
+            let w = 1440
+            let h = 240
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format)
+            let img = renderer.image { ctx in
+                let cg = ctx.cgContext
+                cg.clear(CGRect(x: 0, y: 0, width: w, height: h))
 
-            let maxRect = CGRect(x: 72, y: 14, width: CGFloat(w - 144), height: CGFloat(h - 36))
+                let font = UIFont(name: "DuruSans-Regular", size: 46) ?? UIFont.systemFont(ofSize: 46, weight: .medium)
+                let para = NSMutableParagraphStyle()
+                para.alignment = .center
+                para.lineBreakMode = .byWordWrapping
+                para.lineSpacing = 6
 
-            if style == 2 {
-                // Classic B&W Cinema Subtitle Bar (crisp white Duru Sans on matte black bar)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: UIColor(red: 0.97, green: 0.98, blue: 0.98, alpha: 1.0),
-                    .paragraphStyle: para
-                ]
-                let ns = trimmed as NSString
-                let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
-                let boxW = min(CGFloat(w - 110), ceil(bounds.width) + 46)
-                let boxH = min(CGFloat(h - 24), ceil(bounds.height) + 22)
-                let boxRect = CGRect(x: (CGFloat(w) - boxW) * 0.5, y: CGFloat(h) - boxH - 22, width: boxW, height: boxH)
-                UIColor(white: 0.0, alpha: 0.82).setFill()
-                UIBezierPath(rect: boxRect).fill()
-                let drawRect = CGRect(x: boxRect.minX + 20, y: boxRect.minY + 10, width: boxRect.width - 40, height: boxRect.height - 16)
-                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
-            } else {
-                // Classic 35mm / Japanese Broadcast Yellow Duru Sans (#F8DC5C) with crisp black stroke + shadow!
-                let strokeAttrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .strokeColor: UIColor.black,
-                    .strokeWidth: 9.0,
-                    .paragraphStyle: para
-                ]
-                let fillShadow = NSShadow()
-                fillShadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
-                fillShadow.shadowBlurRadius = 4.0
-                fillShadow.shadowOffset = CGSize(width: 0, height: 3)
-                let fillAttrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: UIColor(red: 0.973, green: 0.863, blue: 0.361, alpha: 1.0),
-                    .shadow: fillShadow,
-                    .paragraphStyle: para
-                ]
-                let ns = trimmed as NSString
-                let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
-                let textH = min(CGFloat(h - 28), ceil(bounds.height) + 8)
-                let drawRect = CGRect(x: maxRect.minX, y: CGFloat(h) - textH - 24, width: maxRect.width, height: textH)
-                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: strokeAttrs, context: nil)
-                ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
+                let maxRect = CGRect(x: 72, y: 14, width: CGFloat(w - 144), height: CGFloat(h - 36))
+
+                if style == 2 {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: UIColor(red: 0.97, green: 0.98, blue: 0.98, alpha: 1.0),
+                        .paragraphStyle: para
+                    ]
+                    let ns = trimmed as NSString
+                    let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
+                    let boxW = min(CGFloat(w - 110), ceil(bounds.width) + 46)
+                    let boxH = min(CGFloat(h - 24), ceil(bounds.height) + 22)
+                    let boxRect = CGRect(x: (CGFloat(w) - boxW) * 0.5, y: CGFloat(h) - boxH - 22, width: boxW, height: boxH)
+                    UIColor(white: 0.0, alpha: 0.82).setFill()
+                    UIBezierPath(rect: boxRect).fill()
+                    let drawRect = CGRect(x: boxRect.minX + 20, y: boxRect.minY + 10, width: boxRect.width - 40, height: boxRect.height - 16)
+                    ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
+                } else {
+                    let strokeAttrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .strokeColor: UIColor.black,
+                        .strokeWidth: 9.0,
+                        .paragraphStyle: para
+                    ]
+                    let fillShadow = NSShadow()
+                    fillShadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
+                    fillShadow.shadowBlurRadius = 4.0
+                    fillShadow.shadowOffset = CGSize(width: 0, height: 3)
+                    let fillAttrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: UIColor(red: 0.973, green: 0.863, blue: 0.361, alpha: 1.0),
+                        .shadow: fillShadow,
+                        .paragraphStyle: para
+                    ]
+                    let ns = trimmed as NSString
+                    let bounds = ns.boundingRect(with: maxRect.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
+                    let textH = min(CGFloat(h - 28), ceil(bounds.height) + 8)
+                    let drawRect = CGRect(x: maxRect.minX, y: CGFloat(h) - textH - 24, width: maxRect.width, height: textH)
+                    ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: strokeAttrs, context: nil)
+                    ns.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: fillAttrs, context: nil)
+                }
+            }
+
+            guard let cgImg = img.cgImage else { return }
+            let bpr = w * 4
+            let needed = bpr * h
+            if self.subtitleRawScratch.count < needed {
+                self.subtitleRawScratch = [UInt8](repeating: 0, count: needed)
+            }
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+
+            self.subtitleRawScratch.withUnsafeMutableBytes { rawBuf in
+                guard let base = rawBuf.baseAddress,
+                      let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else { return }
+                ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+                self.subtitleLock.lock()
+                guard self.subtitleGeneration == myGen else {
+                    self.subtitleLock.unlock()
+                    return
+                }
+                let writeSlot = 1 - self.activeSubtitleSlot
+                if self.subtitleTexs[writeSlot] == nil {
+                    self.subtitleTexs[writeSlot] = self.make2D(w, h, .rgba8Unorm, [.shaderRead])
+                }
+                self.subtitleTexs[writeSlot]?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bpr)
+                self.activeSubtitleSlot = writeSlot
+                self.hasSubtitle = true
+                self.subtitleLock.unlock()
             }
         }
-
-        guard let cgImg = img.cgImage else { return }
-        let bpr = w * 4
-        var raw = [UInt8](repeating: 0, count: bpr * h)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info.rawValue) else { return }
-        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        subtitleLock.lock()
-        if subtitleTex == nil {
-            subtitleTex = make2D(w, h, .rgba8Unorm, [.shaderRead])
-        }
-        subtitleTex?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw, bytesPerRow: bpr)
-        hasSubtitle = true
-        subtitleLock.unlock()
     }
 
     func loadCubeLUT(url: URL) throws -> String {
         let loaded = try CubeLUTLoader.load(url: url, device: device)
+        lutLock.lock()
         self.lut = loaded
+        lutLock.unlock()
         return "\(loaded.title) (\(loaded.size)³)"
     }
 
     func clearLUT() {
-        self.lut = CubeLUTLoader.makeIdentityLUT(device: device)
+        let ident = CubeLUTLoader.makeIdentityLUT(device: device)
+        lutLock.lock()
+        self.lut = ident
+        lutLock.unlock()
     }
 
     private func ensurePool(width: Int, height: Int) {
@@ -437,8 +484,12 @@ final class MetalSaticonEngine {
         let prevFused = 1 - curFused
         fusedFlip = prevFused
 
+        lutLock.lock()
+        let activeLut = self.lut
+        lutLock.unlock()
+
         var u = baseUniforms
-        u.lutSize = Float(lut.size)
+        u.lutSize = Float(activeLut.size)
         if composeActive {
             // Pass 4 renders clean 4:3 1440x1080 into tubeIntermediateTex, then Pass 5 composites 1920x1080!
             u.outWidth = 1440
@@ -448,6 +499,10 @@ final class MetalSaticonEngine {
         let wantSpan = (u.bypass == 0) && (u.spanEnabled != 0) && (u.spanBlend > 0.001) && spanEngine.isReady && (spanInPBs.count >= 2)
         let useAsyncSpan = wantSpan && (spanRateMode == .auto60p)
         lastFrameRanDualFieldSpan = (wantSpan && spanRateMode == .force60p)
+        // If switching from Async -> Sync while background ANE (or its GPU completion handler) is still in flight, wait on neuralGroup!
+        if wantSpan && !useAsyncSpan {
+            neuralGroup.wait()
+        }
 
         let tg = MTLSize(width: 16, height: 16, depth: 1)
         let gridIn = MTLSize(width: (Self.inW + 15) / 16, height: (Self.inH + 15) / 16, depth: 1)
@@ -487,11 +542,13 @@ final class MetalSaticonEngine {
         compU.outHeight = Int32(outH)
         if composeActive {
             browserLock.lock()
-            if let bTex = browserTex, browserTexW > 4, browserTexH > 4 {
+            let bSlot = activeBrowserSlot
+            let bSize = browserTexSizes[bSlot]
+            if let bTex = browserTexs[bSlot], bSize.0 > 4, bSize.1 > 4 {
                 boundBrowserTex = bTex
                 compU.hasBrowserTex = 1
-                compU.browserW = Int32(browserTexW)
-                compU.browserH = Int32(browserTexH)
+                compU.browserW = Int32(bSize.0)
+                compU.browserH = Int32(bSize.1)
             } else {
                 compU.hasBrowserTex = 0
             }
@@ -538,7 +595,7 @@ final class MetalSaticonEngine {
 
             let curProgTex = progTex[Int(parity)]
             subtitleLock.lock()
-            let boundSubTex: MTLTexture = (hasSubtitle ? subtitleTex : nil) ?? dummySubtitleTex
+            let boundSubTex: MTLTexture = (hasSubtitle ? subtitleTexs[activeSubtitleSlot] : nil) ?? dummySubtitleTex
             subtitleLock.unlock()
             var uf = u
             uf.fieldParity = parity
@@ -560,6 +617,7 @@ final class MetalSaticonEngine {
                 neuralLock.lock()
                 if parity == 0 && !isNeuralBusy {
                     isNeuralBusy = true
+                    neuralGroup.enter()
                     kickWriteSlot = 1 - activeSpanSlot
                 }
                 if hasReadySpan, let readyMtl = readySpanMtlTexs[activeSpanSlot] {
@@ -575,6 +633,7 @@ final class MetalSaticonEngine {
                 guard let cmdField = queue.makeCommandBuffer() else {
                     if kickWriteSlot != nil {
                         neuralLock.lock(); isNeuralBusy = false; neuralLock.unlock()
+                        neuralGroup.leave()
                     }
                     continue
                 }
@@ -598,7 +657,7 @@ final class MetalSaticonEngine {
                     enc.memoryBarrier(scope: .textures)
                     enc.setComputePipelineState(p4Grade)
                     enc.setTexture(curProgTex, index: 0)
-                    enc.setTexture(lut.texture, index: 1)
+                    enc.setTexture(activeLut.texture, index: 1)
                     enc.setTexture(readSpanTex, index: 2)
                     enc.setTexture(pass4Target, index: 3)
                     enc.setTexture(readRefTex, index: 4)
@@ -636,9 +695,14 @@ final class MetalSaticonEngine {
                 // Kick background CoreML SPAN via GPU completion handler the exact instant Field 0 finishes!
                 if let wSlot = kickWriteSlot {
                     let inPB = spanInPBs[wSlot]
+                    let grp = self.neuralGroup
                     cmdField.addCompletedHandler { [weak self] _ in
-                        guard let self = self else { return }
+                        guard let self = self else {
+                            grp.leave()
+                            return
+                        }
                         self.neuralQueue.async { [weak self] in
+                            defer { grp.leave() }
                             guard let self = self else { return }
                             var newCv: CVMetalTexture? = nil
                             var newMtl: MTLTexture? = nil
@@ -662,7 +726,7 @@ final class MetalSaticonEngine {
                             self.asyncNeuralCounter += 1
                             let now = CFAbsoluteTimeGetCurrent()
                             if now - self.asyncNeuralStart >= 1.0 {
-                                self.asyncNeuralHz = Double(self.asyncNeuralCounter) / (now - self.asyncNeuralStart)
+                                self._asyncNeuralHz = Double(self.asyncNeuralCounter) / (now - self.asyncNeuralStart)
                                 self.asyncNeuralCounter = 0
                                 self.asyncNeuralStart = now
                             }
@@ -725,7 +789,7 @@ final class MetalSaticonEngine {
                     if let enc = cmdPost.makeComputeCommandEncoder() {
                         enc.setComputePipelineState(p4Grade)
                         enc.setTexture(curProgTex, index: 0)
-                        enc.setTexture(lut.texture, index: 1)
+                        enc.setTexture(activeLut.texture, index: 1)
                         enc.setTexture(boundSpanTex, index: 2)
                         enc.setTexture(pass4Target, index: 3)
                         enc.setTexture(progTex[0], index: 4)
@@ -767,7 +831,7 @@ final class MetalSaticonEngine {
                         enc.memoryBarrier(scope: .textures)
                         enc.setComputePipelineState(p4Grade)
                         enc.setTexture(curProgTex, index: 0)
-                        enc.setTexture(lut.texture, index: 1)
+                        enc.setTexture(activeLut.texture, index: 1)
                         enc.setTexture(boundSpanTex, index: 2)
                         enc.setTexture(pass4Target, index: 3)
                         enc.setTexture(progTex[0], index: 4)
@@ -801,6 +865,11 @@ final class MetalSaticonEngine {
         pendingCmds.last?.waitUntilCompleted()
         _ = retainedCvTexs
         _ = syncField0SpanCvTex
+
+        // Periodically flush CVMetalTextureCache so long multi-hour broadcasts never exhaust IOSurfaces!
+        if (idx & 63) == 0 {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
 
         return outputs
     }

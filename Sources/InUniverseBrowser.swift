@@ -382,27 +382,30 @@ final class InUniverseBrowserModel: ObservableObject {
     private var tabCancellables: [UUID: AnyCancellable] = [:]
     private var captureTimer: Timer?
     private var isSnapshotting: Bool = false
-    private let uploadQueue = DispatchQueue(label: "com.verdant.webupload", qos: .userInitiated)
+    private var snapshotStartedAt: CFAbsoluteTime = 0
+    private let uploadQueue = DispatchQueue(label: "com.saticon.webupload", qos: .userInitiated)
     private weak var targetEngine: MetalSaticonEngine?
+    private let fallbackTab: WebTabSession
 
     var activeTab: WebTabSession {
-        if tabs.isEmpty {
-            let fresh = makeTab(title: "SATICON // NET", url: nil)
-            tabs = [fresh]
-            activeTabIndex = 0
-            return fresh
-        }
+        guard !tabs.isEmpty else { return fallbackTab }
         return tabs[min(max(activeTabIndex, 0), tabs.count - 1)]
     }
 
     init() {
         self.logPadText = UserDefaults.standard.string(forKey: "saticon_log_pad_v1")
             ?? "// SATICON — STREAM LOG\n• Notes: "
+        self.fallbackTab = WebTabSession(title: "SATICON // NET", initialURL: nil, sharedProcessPool: sharedProcessPool)
 
         let t1 = makeTab(title: "YOUTUBE", url: "https://m.youtube.com")
         let t2 = makeTab(title: "SATICON // NET", url: nil)
         self.tabs = [t1, t2]
         self.activeTabIndex = 0
+    }
+
+    deinit {
+        captureTimer?.invalidate()
+        captureTimer = nil
     }
 
     private func makeTab(title: String, url: String?) -> WebTabSession {
@@ -476,10 +479,17 @@ final class InUniverseBrowserModel: ObservableObject {
     weak var overrideCaptureWebView: WKWebView? = nil
 
     private func captureOnce() {
+        let now = CFAbsoluteTimeGetCurrent()
+        // Auto-recover if a previous WebKit snapshot callback was ever dropped during tab/window teardown!
+        if isSnapshotting && (now - snapshotStartedAt) > 2.0 {
+            isSnapshotting = false
+        }
         guard !isSnapshotting, let eng = targetEngine else { return }
         let wv = overrideCaptureWebView ?? activeTab.webView
-        guard wv.bounds.width > 16, wv.bounds.height > 16 else { return }
+        // Skip snapshotting unattached off-screen WebViews (saves WebKit IPC when viewing CAM/AUD/REC tabs!)
+        guard wv.window != nil, wv.bounds.width > 16, wv.bounds.height > 16 else { return }
         isSnapshotting = true
+        snapshotStartedAt = now
 
         let snapCfg = WKSnapshotConfiguration()
         snapCfg.snapshotWidth = NSNumber(value: 960)
@@ -493,7 +503,7 @@ final class InUniverseBrowserModel: ObservableObject {
                     DispatchQueue.main.async { self.isSnapshotting = false }
                 }
             } else {
-                self.isSnapshotting = false
+                DispatchQueue.main.async { self.isSnapshotting = false }
             }
         }
     }

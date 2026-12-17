@@ -41,7 +41,7 @@ final class CubeLUTLoader {
             let parts = line.split(whereSeparator: \.isWhitespace)
             guard let first = parts.first else { continue }
             let key = first.uppercased()
-            if key == "LUT_3D_SIZE", parts.count >= 2, let n = Int(parts[1]) {
+            if key == "LUT_3D_SIZE", parts.count >= 2, let n = Int(parts[1]), n >= 2, n <= 129 {
                 size = n
                 rgba.reserveCapacity(n * n * n * 4)
                 continue
@@ -73,17 +73,24 @@ final class CubeLUTLoader {
     }
 
     private static func makeTexture3D(device: MTLDevice, size: Int, rgba: [Float]) -> MTLTexture? {
+        // Apple iOS GPUs require .rgba16Float (NOT .rgba32Float) for hardware trilinear filter::linear!
         let desc = MTLTextureDescriptor()
         desc.textureType = .type3D
-        desc.pixelFormat = .rgba32Float
+        desc.pixelFormat = .rgba16Float
         desc.width = size
         desc.height = size
         desc.depth = size
         desc.usage = [.shaderRead]
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        let bytesPerRow = size * 4 * MemoryLayout<Float>.stride
+
+        var rgba16 = [UInt16](repeating: 0, count: rgba.count)
+        for i in 0..<rgba.count {
+            rgba16[i] = Float16(rgba[i]).bitPattern
+        }
+
+        let bytesPerRow = size * 4 * MemoryLayout<UInt16>.stride
         let bytesPerImage = bytesPerRow * size
-        rgba.withUnsafeBytes { ptr in
+        rgba16.withUnsafeBytes { ptr in
             tex.replace(
                 region: MTLRegionMake3D(0, 0, 0, size, size, size),
                 mipmapLevel: 0,

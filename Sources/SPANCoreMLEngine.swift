@@ -35,23 +35,60 @@ final class SPANCoreMLEngine {
     static let outW = 960
     static let outH = 720
 
+    struct StatsSnapshot {
+        let isReady: Bool
+        let statusLabel: String
+        let computeTarget: SpanComputeTarget
+        let computeLabel: String
+        let avgInferenceMs: Double
+        let lastInferenceMs: Double
+    }
+
     private let lock = NSLock()
+    private let loadQueue = DispatchQueue(label: "com.saticon.span.loader", qos: .userInitiated)
+    private var loadGeneration: UInt64 = 0
     private var modelURL: URL?
     private var model: MLModel?
     private var outputPBs: [CVPixelBuffer] = []
     private var predOptions: [MLPredictionOptions] = []
+    private var backingFailed: [Bool] = [false, false]
 
-    private(set) var isReady: Bool = false
-    private(set) var statusLabel: String = "SPAN Loading..."
-    private(set) var computeTarget: SpanComputeTarget = .ane
-    private(set) var computeLabel: String = "ANE"
-    private(set) var avgInferenceMs: Double = 0.0
-    private(set) var lastInferenceMs: Double = 0.0
+    private var _isReady: Bool = false
+    private var _statusLabel: String = "SPAN Loading..."
+    private var _computeTarget: SpanComputeTarget = .ane
+    private var desiredComputeTarget: SpanComputeTarget = .ane
+    private var _computeLabel: String = "ANE"
+    private var _avgInferenceMs: Double = 0.0
+    private var _lastInferenceMs: Double = 0.0
+
+    var isReady: Bool { lock.lock(); defer { lock.unlock() }; return _isReady }
+    var statusLabel: String { lock.lock(); defer { lock.unlock() }; return _statusLabel }
+    var computeTarget: SpanComputeTarget { lock.lock(); defer { lock.unlock() }; return _computeTarget }
+    var computeLabel: String { lock.lock(); defer { lock.unlock() }; return _computeLabel }
+    var avgInferenceMs: Double { lock.lock(); defer { lock.unlock() }; return _avgInferenceMs }
+    var lastInferenceMs: Double { lock.lock(); defer { lock.unlock() }; return _lastInferenceMs }
+
+    func snapshotStats() -> StatsSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return StatsSnapshot(
+            isReady: _isReady,
+            statusLabel: _statusLabel,
+            computeTarget: _computeTarget,
+            computeLabel: _computeLabel,
+            avgInferenceMs: _avgInferenceMs,
+            lastInferenceMs: _lastInferenceMs
+        )
+    }
 
     init() {
         allocateOutputBackings()
-        resolveModelURL()
-        loadModel(target: .ane)
+        // Never block app launch / main thread with synchronous ANE model compilation!
+        loadQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.resolveModelURL()
+            self.loadModel(target: .ane, generation: 0)
+        }
     }
 
     private func allocateOutputBackings() {
@@ -75,28 +112,43 @@ final class SPANCoreMLEngine {
     }
 
     private func resolveModelURL() {
+        var resolved: URL? = nil
         if let compiled = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlmodelc") {
-            self.modelURL = compiled
+            resolved = compiled
         } else if let pkg = Bundle.main.url(forResource: "SPAN2xLiveAction", withExtension: "mlpackage") {
-            self.modelURL = try? MLModel.compileModel(at: pkg)
+            resolved = try? MLModel.compileModel(at: pkg)
         }
+        lock.lock()
+        self.modelURL = resolved
+        lock.unlock()
     }
 
     func setComputeTarget(_ target: SpanComputeTarget) {
         lock.lock()
-        let same = (target == computeTarget && model != nil)
+        let same = (target == desiredComputeTarget && (model != nil || loadGeneration > 0))
+        if !same {
+            desiredComputeTarget = target
+            loadGeneration &+= 1
+        }
+        let gen = loadGeneration
         lock.unlock()
         guard !same else { return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.loadModel(target: target)
+        loadQueue.async { [weak self] in
+            self?.loadModel(target: target, generation: gen)
         }
     }
 
-    private func loadModel(target: SpanComputeTarget) {
-        guard let url = modelURL else {
+    private func loadModel(target: SpanComputeTarget, generation: UInt64) {
+        lock.lock()
+        let staleStart = (generation != loadGeneration)
+        let url = modelURL
+        lock.unlock()
+        guard !staleStart else { return }
+
+        guard let url = url else {
             lock.lock()
-            self.statusLabel = "Lanczos Only"
-            self.isReady = false
+            self._statusLabel = "Lanczos Only"
+            self._isReady = false
             lock.unlock()
             return
         }
@@ -111,13 +163,18 @@ final class SPANCoreMLEngine {
             do {
                 let loaded = try MLModel(contentsOf: url, configuration: cfg)
                 lock.lock()
+                // Ignore stale load if user already switched targets while this was compiling!
+                guard generation == loadGeneration else {
+                    lock.unlock()
+                    return
+                }
                 self.model = loaded
-                self.isReady = true
-                self.computeTarget = candidate
-                self.computeLabel = candidate.shortLabel
-                self.statusLabel = "\(candidate.shortLabel) SPAN Ready"
-                self.avgInferenceMs = 0.0
-                self.lastInferenceMs = 0.0
+                self._isReady = true
+                self._computeTarget = candidate
+                self._computeLabel = candidate.shortLabel
+                self._statusLabel = "\(candidate.shortLabel) SPAN Ready"
+                self._avgInferenceMs = 0.0
+                self._lastInferenceMs = 0.0
                 lock.unlock()
                 print("[SPANCoreML] Loaded SPAN2xLiveAction (480x360->960x720) on \(candidate.shortLabel)!")
                 return
@@ -126,20 +183,22 @@ final class SPANCoreMLEngine {
             }
         }
         lock.lock()
-        self.statusLabel = "SPAN Err"
+        if generation == loadGeneration {
+            self._statusLabel = "SPAN Err"
+        }
         lock.unlock()
     }
 
     /// Runs 2xLiveActionV1_SPAN into double-buffer slot `slot` (0 or 1) on the background `neuralQueue`!
     func upscale(pixelBuffer: CVPixelBuffer, slot: Int = 0) -> CVPixelBuffer? {
+        let idx = slot & 1
         lock.lock()
         let curModel = model
+        let useBacking = (idx < predOptions.count) && !backingFailed[idx]
+        let opt = useBacking ? predOptions[idx] : MLPredictionOptions()
+        let fallbackPB = (useBacking && idx < outputPBs.count) ? outputPBs[idx] : nil
         lock.unlock()
         guard let curModel = curModel else { return nil }
-
-        let idx = slot & 1
-        let opt = (idx < predOptions.count) ? predOptions[idx] : MLPredictionOptions()
-        let fallbackPB = (idx < outputPBs.count) ? outputPBs[idx] : nil
 
         let t0 = CACurrentMediaTime()
         do {
@@ -148,13 +207,15 @@ final class SPANCoreMLEngine {
             let result = try curModel.prediction(from: provider, options: opt)
             let ms = (CACurrentMediaTime() - t0) * 1000.0
             lock.lock()
-            self.lastInferenceMs = ms
-            self.avgInferenceMs = (self.avgInferenceMs <= 0.01) ? ms : (self.avgInferenceMs * 0.85 + ms * 0.15)
+            self._lastInferenceMs = ms
+            self._avgInferenceMs = (self._avgInferenceMs <= 0.01) ? ms : (self._avgInferenceMs * 0.85 + ms * 0.15)
             lock.unlock()
             return result.featureValue(for: "output")?.imageBufferValue ?? fallbackPB
         } catch {
-            if !opt.outputBackings.isEmpty {
-                opt.outputBackings = [:]
+            if useBacking {
+                lock.lock()
+                backingFailed[idx] = true
+                lock.unlock()
                 let inputVal = MLFeatureValue(pixelBuffer: pixelBuffer)
                 if let provider = try? MLDictionaryFeatureProvider(dictionary: ["input": inputVal]),
                    let result = try? curModel.prediction(from: provider) {

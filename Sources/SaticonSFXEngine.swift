@@ -113,18 +113,22 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
     }
 
     /// Configures `AVAudioSession` ONCE (or upgrades once from `.playback` -> `.playAndRecord` when mic starts).
-    /// NEVER downgrades back to `.playback` mid-session, preventing CoreAudio IO resets that cut off bell tails!
+    /// NEVER downgrades `.playAndRecord` back to `.playback` mid-session, preventing CoreAudio IO resets that cut off bell tails or mic capture!
     private func ensureSessionReadyOnSFXQueue(micOn: Bool) {
+        let sess = AVAudioSession.sharedInstance()
+        // If BroadcastAudioEngine already upgraded the session to .playAndRecord, latch it so we NEVER downgrade!
+        if sess.category == .playAndRecord {
+            hasUpgradedToPlayAndRecord = true
+        }
         let needUpgrade = micOn && !hasUpgradedToPlayAndRecord
         if sessionActivated && !needUpgrade { return }
-        let sess = AVAudioSession.sharedInstance()
         do {
             if micOn || hasUpgradedToPlayAndRecord {
                 if sess.category != .playAndRecord || sess.mode != .default {
                     try sess.setCategory(
                         .playAndRecord,
                         mode: .default,
-                        options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
+                        options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
                     )
                 }
                 try sess.setActive(true)
@@ -164,7 +168,7 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
 
             self.ensureSessionReadyOnSFXQueue(micOn: micOn)
 
-            if var pool = self.playerPools[sfx], !pool.isEmpty {
+            if let pool = self.playerPools[sfx], !pool.isEmpty {
                 let idx = (self.poolCursors[sfx] ?? 0) % pool.count
                 self.poolCursors[sfx] = (idx + 1) % pool.count
                 let player = pool[idx]
@@ -286,11 +290,11 @@ final class SaticonSFXEngine: NSObject, ObservableObject {
             wavDataBySFX[sfx] = wavData
             samplesBySFX[sfx] = pcm
 
+            // Create 3 lightweight AVAudioPlayer instances per SFX (prepare lazily on play to avoid allocating 27 AudioQueues before session init!)
             var pool: [AVAudioPlayer] = []
             pool.reserveCapacity(voicesPerSFX)
             for _ in 0..<voicesPerSFX {
                 if let p = try? AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue) {
-                    p.prepareToPlay()
                     pool.append(p)
                 }
             }
